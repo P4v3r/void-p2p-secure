@@ -105,24 +105,12 @@ func (r *Rendezvous) Connect(ctx context.Context) error {
 	return nil
 }
 
-// PublishOffer encrypts and publishes the SDP offer to all relays.
+// PublishOffer publishes the plaintext SDP offer to all relays.
 func (r *Rendezvous) PublishOffer(ctx context.Context, sdp string) error {
-	// Encrypt with self-conversation key (pk → sk). The peer will derive the
-	// same conversation key from our pubkey (in #pk tag) and their privkey.
-	selfConvKey, err := nip44.GenerateConversationKey(r.pubKey, r.privKey)
-	if err != nil {
-		return fmt.Errorf("failed to generate self-conversation key: %w", err)
-	}
-
-	encrypted, err := nip44.Encrypt(sdp, selfConvKey)
-	if err != nil {
-		return fmt.Errorf("failed to encrypt offer: %w", err)
-	}
-
 	evt := &nostr.Event{
 		Kind:      KindSignaling,
 		Tags:      nostr.Tags{{"v", r.tag}, {"step", "offer"}, {"pk", r.pubKey}},
-		Content:   encrypted,
+		Content:   sdp,
 		CreatedAt: nostr.Now(),
 	}
 
@@ -174,17 +162,13 @@ func (r *Rendezvous) WaitForOffer(ctx context.Context) (string, error) {
 				return "", fmt.Errorf("failed to derive conversation key: %w", err)
 			}
 
-			sdp, err := nip44.Decrypt(ev.Content, convKey)
-			if err != nil {
-				return "", fmt.Errorf("failed to decrypt offer: %w", err)
-			}
 
 			// Store conversation key for subsequent answer/ICE messages.
 			r.mu.Lock()
 			r.convKey = convKey[:]
 			r.mu.Unlock()
 
-			return sdp, nil
+			return ev.Content, nil
 		}
 	}
 }
