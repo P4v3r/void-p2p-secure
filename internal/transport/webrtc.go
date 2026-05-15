@@ -152,9 +152,19 @@ func (p *PeerConn) CreateOffer(ctx context.Context) (string, error) {
 }
 
 // SetRemoteDescription sets the remote SDP and processes queued ICE candidates.
-func (p *PeerConn) SetRemoteDescription(sdp string) error {
+func (p *PeerConn) SetRemoteDescription(sdpType string, sdp string) error {
+	var sdpTyped webrtc.SDPType
+	switch sdpType {
+	case "offer":
+		sdpTyped = webrtc.SDPTypeOffer
+	case "answer":
+		sdpTyped = webrtc.SDPTypeAnswer
+	default:
+		return fmt.Errorf("unknown SDP type: %s", sdpType)
+	}
+
 	desc := webrtc.SessionDescription{
-		Type: webrtc.SDPTypeOffer,
+		Type: sdpTyped,
 		SDP:  sdp,
 	}
 
