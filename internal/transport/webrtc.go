@@ -1,0 +1,300 @@
+package transport
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"github.com/pion/webrtc/v4"
+)
+
+// PeerConn wraps a pion WebRTC peer connection with a single data channel.
+type PeerConn struct {
+	pc        *webrtc.PeerConnection
+	dc        *webrtc.DataChannel
+	mu        sync.Mutex
+	onMsg     func([]byte)
+	onICE     func(string)
+	candidates []string // queued remote candidates before remote desc is set
+	remoteSet bool
+
+	// ICE connection state tracking
+	iceConnected    chan struct{}
+	iceFailed        bool
+	iceStateMu       sync.Mutex
+}
+
+// Config holds WebRTC configuration.
+type Config struct {
+	STUNServers []string // e.g. ["stun:stun.l.google.com:19302"]
+}
+
+// defaultSTUNServers is used when no STUN servers are configured.
+var defaultSTUNServers = []string{
+	"stun:stun.l.google.com:19302",
+	"stun:stun1.l.google.com:19302",
+}
+
+// New creates a new PeerConn with the given config.
+func New(cfg Config) (*PeerConn, error) {
+	servers := cfg.STUNServers
+	if len(servers) == 0 {
+		servers = defaultSTUNServers
+	}
+
+	var iceServers []webrtc.ICEServer
+	for _, url := range servers {
+		iceServers = append(iceServers, webrtc.ICEServer{URLs: []string{url}})
+	}
+
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		return nil, fmt.Errorf("register codecs: %w", err)
+	}
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
+
+	pc, err := api.NewPeerConnection(webrtc.Configuration{
+		ICEServers: iceServers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create peer connection: %w", err)
+	}
+
+	p := &PeerConn{
+		pc:            pc,
+		iceConnected:  make(chan struct{}),
+	}
+
+	// Create the "veil" data channel (sender side will create it)
+	dc, err := pc.CreateDataChannel("veil", &webrtc.DataChannelInit{
+		Ordered:    func(b bool) *bool { return &b }(true),
+		Negotiated: func(b bool) *bool { return &b }(false),
+	})
+	if err != nil {
+		pc.Close()
+		return nil, fmt.Errorf("create data channel: %w", err)
+	}
+	p.dc = dc
+
+	// Register data channel message handler
+	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		p.mu.Lock()
+		cb := p.onMsg
+		p.mu.Unlock()
+		if cb != nil {
+			cb(msg.Data)
+		}
+	})
+
+	// Register ICE connection state handler
+	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		p.iceStateMu.Lock()
+		defer p.iceStateMu.Unlock()
+		switch state {
+		case webrtc.ICEConnectionStateConnected:
+			select {
+			case <-p.iceConnected:
+			default:
+				close(p.iceConnected)
+			}
+		case webrtc.ICEConnectionStateFailed:
+			p.iceFailed = true
+			select {
+			case <-p.iceConnected:
+			default:
+				close(p.iceConnected)
+			}
+		}
+	})
+
+	// Register ICE candidate handler
+	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+		if candidate == nil {
+			return
+		}
+		p.mu.Lock()
+		cb := p.onICE
+		p.mu.Unlock()
+		if cb != nil {
+			cb(candidate.ToJSON().Candidate)
+		}
+	})
+
+	return p, nil
+}
+
+// CreateOffer generates an SDP offer (sender side).
+func (p *PeerConn) CreateOffer(ctx context.Context) (string, error) {
+	offer, err := p.pc.CreateOffer(nil)
+	if err != nil {
+		return "", fmt.Errorf("create offer: %w", err)
+	}
+
+	if err := p.pc.SetLocalDescription(offer); err != nil {
+		return "", fmt.Errorf("set local description: %w", err)
+	}
+
+	// Wait for ICE gathering to complete
+	gatherComplete := make(chan struct{})
+	p.pc.OnICEGatheringStateChange(func(state webrtc.ICEGatheringState) {
+		if state == webrtc.ICEGatheringStateComplete {
+			close(gatherComplete)
+		}
+	})
+
+	select {
+	case <-gatherComplete:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+
+	return p.pc.LocalDescription().SDP, nil
+}
+
+// SetRemoteDescription sets the remote SDP and processes queued ICE candidates.
+func (p *PeerConn) SetRemoteDescription(sdp string) error {
+	desc := webrtc.SessionDescription{
+		Type: webrtc.SDPTypeOffer,
+		SDP:  sdp,
+	}
+
+	if err := p.pc.SetRemoteDescription(desc); err != nil {
+		return fmt.Errorf("set remote description: %w", err)
+	}
+
+	p.mu.Lock()
+	p.remoteSet = true
+	candidates := p.candidates
+	p.candidates = nil
+	p.mu.Unlock()
+
+	// Process queued candidates
+	for _, candidate := range candidates {
+		if err := p.addICECandidateInternal(candidate); err != nil {
+			return fmt.Errorf("add queued candidate: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// addICECandidateInternal adds an ICE candidate without the queueing logic.
+func (p *PeerConn) addICECandidateInternal(candidate string) error {
+	err := p.pc.AddICECandidate(webrtc.ICECandidateInit{
+		Candidate: candidate,
+	})
+	if err != nil {
+		return fmt.Errorf("add ICE candidate: %w", err)
+	}
+	return nil
+}
+
+// CreateAnswer generates an SDP answer (receiver side).
+func (p *PeerConn) CreateAnswer(ctx context.Context) (string, error) {
+	answer, err := p.pc.CreateAnswer(nil)
+	if err != nil {
+		return "", fmt.Errorf("create answer: %w", err)
+	}
+
+	if err := p.pc.SetLocalDescription(answer); err != nil {
+		return "", fmt.Errorf("set local description: %w", err)
+	}
+
+	// Wait for ICE gathering to complete
+	gatherComplete := make(chan struct{})
+	p.pc.OnICEGatheringStateChange(func(state webrtc.ICEGatheringState) {
+		if state == webrtc.ICEGatheringStateComplete {
+			close(gatherComplete)
+		}
+	})
+
+	select {
+	case <-gatherComplete:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+
+	return p.pc.LocalDescription().SDP, nil
+}
+
+// AddICECandidate adds a remote ICE candidate (can be called before or after SetRemoteDescription).
+func (p *PeerConn) AddICECandidate(candidate string) error {
+	p.mu.Lock()
+	remoteSet := p.remoteSet
+	p.mu.Unlock()
+
+	if !remoteSet {
+		p.mu.Lock()
+		p.candidates = append(p.candidates, candidate)
+		p.mu.Unlock()
+		return nil
+	}
+
+	return p.addICECandidateInternal(candidate)
+}
+
+// OnICECandidate registers a callback for local ICE candidates.
+func (p *PeerConn) OnICECandidate(cb func(candidate string)) {
+	p.mu.Lock()
+	p.onICE = cb
+	p.mu.Unlock()
+}
+
+// OnMessage registers a callback for data channel messages.
+func (p *PeerConn) OnMessage(cb func(data []byte)) {
+	p.mu.Lock()
+	p.onMsg = cb
+	p.mu.Unlock()
+}
+
+// Send sends data over the data channel. Returns error if not connected.
+func (p *PeerConn) Send(data []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.dc == nil {
+		return fmt.Errorf("not connected")
+	}
+
+	if err := p.dc.Send(data); err != nil {
+		return fmt.Errorf("send: %w", err)
+	}
+	return nil
+}
+
+// WaitConnected blocks until the ICE connection state is connected or failed.
+func (p *PeerConn) WaitConnected(ctx context.Context) error {
+	select {
+	case <-p.iceConnected:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	p.iceStateMu.Lock()
+	failed := p.iceFailed
+	p.iceStateMu.Unlock()
+
+	if failed {
+		return fmt.Errorf("ICE connection failed")
+	}
+
+	return nil
+}
+
+// Close closes the peer connection.
+func (p *PeerConn) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.dc != nil {
+		p.dc.Close()
+		p.dc = nil
+	}
+
+	if p.pc != nil {
+		p.pc.Close()
+		p.pc = nil
+	}
+
+	return nil
+}
