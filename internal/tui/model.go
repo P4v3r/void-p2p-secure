@@ -78,7 +78,7 @@ type Model struct {
 func NewModel(sessionCode string, isSender bool) *Model {
 	ta := textarea.New()
 	ta.Prompt = "» "
-	ta.Placeholder = "Scrivi un messaggio..."
+	ta.Placeholder = "Write a message..."
 	ta.ShowLineNumbers = false
 
 	return &Model{
@@ -89,7 +89,7 @@ func NewModel(sessionCode string, isSender bool) *Model {
 		connected:       false,
 		peerPubKey:      "",
 		sessionStart:    time.Now(),
-		statusMsg:       "Inizializzazione...",
+		statusMsg:       "Initializing...",
 		incomingMsgs:    make(chan DisplayMessage, 100),
 		statusUpdates:   make(chan string, 100),
 	}
@@ -211,16 +211,16 @@ func (m *Model) renderStatusBar() string {
 		}
 	}
 
-	connStatus := "⏸ Scollegato"
+	connStatus := "⏸ Disconnected"
 	if m.connected {
-		connStatus = "🔗 Connesso"
+		connStatus = "🔗 Connected"
 	}
 
 	elapsed := formatElapsed(m.sessionStart)
 
-	return fmt.Sprintf("%s · %s · Peer: %s · Sessione: %s · %s",
+	return fmt.Sprintf("%s · %s · Peer: %s · Session: %s · %s",
 		connStatus,
-		statusBarStyle(m.width).Render("🔒 Cifrato"),
+		statusBarStyle(m.width).Render("🔒 Encrypted"),
 		peerDisplay,
 		m.sessionCode,
 		elapsed,
@@ -286,7 +286,7 @@ func renderMessages(messages []DisplayMessage, width int) string {
 		return lipgloss.NewStyle().
 			Width(width).
 			Foreground(colorMuted).
-			Render("Nessun messaggio. Inizia la conversazione!")
+			Render("No messages yet. Start a conversation!")
 	}
 
 	var lines []string

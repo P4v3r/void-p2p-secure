@@ -1,22 +1,22 @@
-# 🕶️ veil — P2P Messenger CLI Effimero
+# 🕶️ veil — P2P Ephemeral Messenger CLI
 
-Messenger P2P da terminale per scambiare messaggi e file in modo diretto, cifrato e senza tracce.
+Terminal-based P2P messenger for exchanging messages and files directly, encrypted, and with zero traces.
 
-## Caratteristiche
+## Features
 
-- 🔐 **Doppia cifratura**: WebRTC DTLS + age/X25519 applicativo
-- 👥 **P2P diretto**: Connessione diretta tra peer via WebRTC, nessun server intermedio
-- 🗑️ **Effimero**: Messaggi solo in RAM, burn-after-read configurabile
-- 🚫 **Zero-trace**: Nessun account, nessun log su disco, nessuna cronologia
-- 🔗 **Nessun server proprio**: Signaling via relay Nostr pubblici
+- 🔐 **Double encryption**: WebRTC DTLS + age/X25519 at the application layer
+- 👥 **Direct P2P**: Direct peer-to-peer connection via WebRTC, no intermediate servers
+- 🗑️ **Ephemeral**: Messages only in RAM, configurable burn-after-read
+- 🚫 **Zero-trace**: No accounts, no disk logs, no history
+- 🔗 **No own servers**: Signaling via public Nostr relays
 
-## Installazione
+## Installation
 
 ```bash
 go install github.com/tuo-username/veil/cmd/veil@latest
 ```
 
-Oppure compila da sorgente:
+Or build from source:
 
 ```bash
 git clone https://github.com/tuo-username/veil.git
@@ -24,9 +24,9 @@ cd veil
 go build -o veil ./cmd/veil
 ```
 
-## Utilizzo
+## Usage
 
-### Avviare una sessione (mittente)
+### Start a session (sender)
 
 ```bash
 veil send
@@ -34,53 +34,53 @@ veil send
 
 Output:
 ```
-📦 Codice sessione: 7A3F-9K2L
-🌍 Connessione ai relay Nostr...
-🔗 In attesa del peer...
+📦 Session code: 7A3F-9K2L
+🌍 Connecting to Nostr relays...
+🔗 Waiting for peer...
 ```
 
-### Unirsi a una sessione (destinatario)
+### Join a session (receiver)
 
 ```bash
 veil recv 7A3F-9K2L
 ```
 
-### Comandi nella chat
+### Chat commands
 
-- `/send <file>` — Invia un file
-- `/help` — Mostra i comandi disponibili
-- `/quit` — Termina la sessione
-- `/clear` — Pulisce lo schermo
+- `/send <file>` — Send a file
+- `/help` — Show available commands
+- `/quit` — End the session
+- `/clear` — Clear the screen
 
-## Flag
+## Flags
 
-| Flag | Default | Descrizione |
+| Flag | Default | Description |
 |------|---------|-------------|
-| `--relays` | `wss://relay.damus.io` | Relay Nostr (separati da virgola) |
-| `--ttl` | `60` | TTL burn-after-read in secondi |
-| `--out` | `.` | Directory per file ricevuti |
-| `--stun` | `stun:stun.l.google.com:19302,...` | Server STUN |
+| `--relays` | `wss://relay.damus.io` | Nostr relays (comma-separated) |
+| `--ttl` | `60` | Burn-after-read TTL in seconds |
+| `--out` | `.` | Output directory for received files |
+| `--stun` | `stun:stun.l.google.com:19302,...` | STUN servers |
 
-### Variabili d'ambiente
+### Environment variables
 
-- `VEIL_RELAYS` — Relay Nostr (fallback)
+- `VEIL_RELAYS` — Nostr relay fallback
 
-## Stack tecnico
+## Tech stack
 
-- **Linguaggio**: Go 1.22+
-- **P2P**: [pion/webrtc](https://github.com/pion/webrtc) con STUN pubblici
+- **Language**: Go 1.22+
+- **P2P**: [pion/webrtc](https://github.com/pion/webrtc) with public STUN
 - **Signaling**: [Nostr](https://github.com/nbd-wtf/go-nostr) (NIP-44, kind 1059)
-- **Crittografia**: [filippo.io/age](https://filippo.io/age) + X25519 effimero
+- **Encryption**: [filippo.io/age](https://filippo.io/age) + ephemeral X25519
 - **TUI**: [bubbletea](https://github.com/charmbracelet/bubbletea)
-- **Sicurezza RAM**: mlock, azzeramento memoria
+- **RAM security**: mlock, memory zeroing
 
-## Cosa NON è
+## What it's NOT
 
-- ❌ Non è un'app di messaggistica completa (niente gruppi, contatti, notifiche)
-- ❌ Non garantisce anonimato IP (il peer vede il tuo IP pubblico)
-- ❌ Non è un sostituto di Signal/Telegram
-- ✅ È uno strumento mirato per scambi sicuri, temporanei e senza tracce
+- ❌ Not a full-featured messaging app (no groups, contacts, notifications)
+- ❌ Does not guarantee IP anonymity (the peer sees your public IP)
+- ❌ Not a Signal/Telegram replacement
+- ✅ A focused tool for secure, temporary, zero-trace exchanges
 
-## Licenza
+## License
 
 MIT

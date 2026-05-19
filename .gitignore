@@ -31,3 +31,4 @@ Thumbs.db
 dist/
 # Local Pi runtime state
 .atl/
+.pi/

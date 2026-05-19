@@ -22,10 +22,10 @@ func ParseCommand(input string) (cmd, arg string) {
 
 // HelpText returns the help text for all commands.
 func HelpText() string {
-	return `Comandi:
-  /send <file>  Invia un file
-  /help         Mostra questo aiuto
-  /quit         Termina la sessione
-  /clear        Pulisce lo schermo
+	return `Commands:
+  /send <file>  Send a file
+  /help         Show this help
+  /quit         End the session
+  /clear        Clear the screen
 `
 }

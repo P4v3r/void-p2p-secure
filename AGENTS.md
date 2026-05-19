@@ -100,7 +100,7 @@ GOOS=linux GOARCH=amd64 go build -o veil-linux ./cmd/veil
 | `tui` | `textarea.Focus()` for cursor blink (not `BlinkSpeed`); `viewport.GotoBottom()` for auto-scroll |
 
 ### Naming
-- Italian UI strings (help text, status messages, error messages)
+- English only for all code, comments, docs, CLI output, UI strings, and error messages
 - English code identifiers (functions, types, variables)
 - Exported types: PascalCase; unexported: camelCase
 - Test functions: `Test<FunctionName>` or `Test<Scenario>`

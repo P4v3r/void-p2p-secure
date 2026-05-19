@@ -59,14 +59,14 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigCh
-		fmt.Fprintln(os.Stderr, "\n⏹️ Interruzione...")
+		fmt.Fprintln(os.Stderr, "\n⏹️ Interrupting...")
 		cancel()
 		<-sigCh // second signal = force quit
 		os.Exit(1)
 	}()
 
 	defer func() {
-		fmt.Fprintln(os.Stderr, "\n👋 Sessione terminata. Memoria azzerata.")
+		fmt.Fprintln(os.Stderr, "\n👋 Session ended. Memory wiped.")
 	}()
 
 	switch args[0] {
@@ -103,8 +103,8 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 		os.Exit(1)
 	}
 
-	fmt.Printf("📦 Codice sessione: %s\n", sess.DisplayCode())
-	fmt.Println("🌍 Connessione ai relay Nostr...")
+	fmt.Printf("📦 Session code: %s\n", sess.DisplayCode())
+	fmt.Println("🌍 Connecting to Nostr relays...")
 
 	// 2. Connect to Nostr relay for signaling
 	// Use the display code as the session code so the receiver can reproduce the same tag.
@@ -121,7 +121,7 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 		os.Exit(1)
 	}
 
-	fmt.Println("🔗 In attesa del peer...")
+	fmt.Println("🔗 Waiting for peer...")
 
 	// 3. Set up WebRTC
 	pc, err := transport.New(transport.Config{STUNServers: stunURLs})
@@ -175,7 +175,7 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 	}()
 
 	sess.SetState(session.StateConnected)
-	fmt.Println("✅ Peer connesso! Scambio chiavi...")
+	fmt.Println("✅ Peer connected! Exchanging keys...")
 
 	// 9. Wait for ICE connection
 	if err := pc.WaitConnected(ctx); err != nil {
@@ -195,8 +195,8 @@ func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayU
 		os.Exit(1)
 	}
 
-	fmt.Printf("🔗 Connessione alla sessione %s...\n", code)
-	fmt.Println("🌍 Connessione ai relay Nostr...")
+	fmt.Printf("🔗 Connecting to session %s...\n", code)
+	fmt.Println("🌍 Connecting to Nostr relays...")
 
 	// Convert the display code to the same [16]byte that the sender used.
 	// The sender also used the display code (via displayCodeToSessionCode),
@@ -215,7 +215,7 @@ func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayU
 		os.Exit(1)
 	}
 
-	fmt.Println("🔗 In attesa dell'offerta...")
+	fmt.Println("🔗 Waiting for offer...")
 
 	// Wait for SDP offer
 	offer, err := rend.WaitForOffer(ctx)
@@ -270,7 +270,7 @@ func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayU
 		}
 	}()
 
-	fmt.Println("✅ Peer trovato! Scambio chiavi...")
+	fmt.Println("✅ Peer found! Exchanging keys...")
 
 	// Wait for ICE connection
 	if err := pc.WaitConnected(ctx); err != nil {
@@ -308,7 +308,7 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 	fileRecv.OnComplete(func(name string, size int64) {
 		m.AddMessage(tui.DisplayMessage{
 			From:      "Peer",
-			Body:      fmt.Sprintf("📎 Ricevuto: %s (%s)", name, formatSize(size)),
+			Body:      fmt.Sprintf("📎 Received: %s (%s)", name, formatSize(size)),
 			Timestamp: time.Now(),
 			IsFile:    true,
 			FileName:  name,
@@ -334,7 +334,7 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 		case outgoingCh <- wireOut:
 		default:
 		}
-		m.AddMessage(tui.DisplayMessage{From: "Tu", Body: text, Timestamp: time.Now()})
+		m.AddMessage(tui.DisplayMessage{From: "You", Body: text, Timestamp: time.Now()})
 	}
 
 	m.OnCommand = func(cmd, arg string) {
@@ -349,9 +349,9 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 				}, peerPubKey)
 				n, err := sender.Send(ctx, arg)
 				if err != nil {
-					m.AddMessage(tui.DisplayMessage{From: "system", Body: fmt.Sprintf("Errore invio file: %v", err)})
+					m.AddMessage(tui.DisplayMessage{From: "system", Body: fmt.Sprintf("File send error: %v", err)})
 				} else {
-					m.AddMessage(tui.DisplayMessage{From: "Tu", Body: fmt.Sprintf("📤 Inviato: %s (%s)", arg, formatSize(n))})
+					m.AddMessage(tui.DisplayMessage{From: "You", Body: fmt.Sprintf("📤 Sent: %s (%s)", arg, formatSize(n))})
 				}
 			}()
 		case "quit":
@@ -394,7 +394,7 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 		if msg.Type == message.TypeHello {
 			peerPubKey = msg.PublicKey
 			m.SetPeerPubKey(peerPubKey)
-			m.SetStatus("🔗 Connesso · Chat attiva")
+			m.SetStatus("🔗 Connected · Chat active")
 			return
 		}
 
@@ -410,7 +410,7 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 	helloOut := message.NewHello(identity.Recipient().String())
 	helloRaw, _ := helloOut.Encode()
 	pc.Send(helloRaw)
-	m.SetStatus("Connesso · In attesa del peer...")
+	m.SetStatus("Connected · Waiting for peer...")
 
 	// Goroutine to send outgoing messages over the data channel.
 	// Keeps network I/O out of the bubbletea Update loop.

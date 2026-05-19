@@ -15,7 +15,7 @@ var (
 	colorMuted   = lipgloss.Color("#6B7280") // gray
 	colorText    = lipgloss.Color("#F9FAFB") // near white
 	colorBg      = lipgloss.Color("#111827") // dark bg
-	colorYou     = lipgloss.Color("#60A5FA") // blue for "Tu"
+	colorYou     = lipgloss.Color("#60A5FA") // blue for "You"
 	colorPeer    = lipgloss.Color("#34D399") // green for "Peer"
 )
 
@@ -37,7 +37,7 @@ func messageStyle(from, body string, ts time.Time) string {
 
 	var fromColor lipgloss.Color
 	switch from {
-	case "Tu":
+	case "You":
 		fromColor = colorYou
 	case "Peer":
 		fromColor = colorPeer
@@ -59,7 +59,7 @@ func fileMessageStyle(from, fileName string, fileSize int64, ts time.Time) strin
 
 	var fromColor lipgloss.Color
 	switch from {
-	case "Tu":
+	case "You":
 		fromColor = colorYou
 	case "Peer":
 		fromColor = colorPeer
