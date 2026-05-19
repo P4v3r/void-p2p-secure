@@ -1,5 +1,7 @@
 # Binaries
-veil
+/veil
+/veil-linux
+/veil-darwin
 *.exe
 *.exe~
 *.dll
@@ -27,3 +29,5 @@ Thumbs.db
 
 # Build
 dist/
+# Local Pi runtime state
+.atl/

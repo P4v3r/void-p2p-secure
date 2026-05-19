@@ -167,9 +167,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, DisplayMessage(msg))
 		m.viewport.SetContent(renderMessages(m.messages, m.width))
 		m.viewport.GotoBottom()
+		cmds = append(cmds, listenIncoming(m.incomingMsgs))
 
 	case statusUpdateMsg:
 		m.statusMsg = string(msg)
+		cmds = append(cmds, listenStatus(m.statusUpdates))
+
+	default:
+		// Forward unhandled messages (BlinkMsg, FocusMsg, MouseMsg, etc.)
+		// to the textarea so cursor blink and internal state stay alive.
+		ta, cmd := m.textarea.Update(msg)
+		m.textarea = ta
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 
 	}
 

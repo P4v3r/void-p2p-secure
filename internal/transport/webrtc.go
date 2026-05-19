@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -22,6 +23,10 @@ type PeerConn struct {
 	iceConnected    chan struct{}
 	iceFailed        bool
 	iceStateMu       sync.Mutex
+
+	// dataChannelReady is closed when the data channel reaches open state.
+	// Both sender (created) and receiver (received) channels use this.
+	dataChannelReady chan struct{}
 }
 
 // Config holds WebRTC configuration.
@@ -61,11 +66,41 @@ func New(cfg Config) (*PeerConn, error) {
 	}
 
 	p := &PeerConn{
-		pc:            pc,
-		iceConnected:  make(chan struct{}),
+		pc:               pc,
+		iceConnected:     make(chan struct{}),
+		dataChannelReady: make(chan struct{}),
 	}
 
-	// Create the "veil" data channel (sender side will create it)
+	// Handle incoming data channels (receiver side).
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		p.mu.Lock()
+		p.dc = dc
+		p.mu.Unlock()
+
+		// Register message handler on the received channel.
+		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			p.mu.Lock()
+			cb := p.onMsg
+			p.mu.Unlock()
+			if cb != nil {
+				cb(msg.Data)
+			}
+		})
+
+		// Wait for the data channel to open before allowing Send.
+		dc.OnOpen(func() {
+			p.mu.Lock()
+			closed := p.dataChannelReady
+			p.mu.Unlock()
+			select {
+			case <-closed:
+			default:
+				close(p.dataChannelReady)
+			}
+		})
+	})
+
+	// Create the "veil" data channel (sender side creates it).
 	dc, err := pc.CreateDataChannel("veil", &webrtc.DataChannelInit{
 		Ordered:    func(b bool) *bool { return &b }(true),
 		Negotiated: func(b bool) *bool { return &b }(false),
@@ -76,7 +111,7 @@ func New(cfg Config) (*PeerConn, error) {
 	}
 	p.dc = dc
 
-	// Register data channel message handler
+	// Register data channel message handler.
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 		p.mu.Lock()
 		cb := p.onMsg
@@ -86,7 +121,19 @@ func New(cfg Config) (*PeerConn, error) {
 		}
 	})
 
-	// Register ICE connection state handler
+	// Wait for the data channel to open on the sender side.
+	dc.OnOpen(func() {
+		p.mu.Lock()
+		closed := p.dataChannelReady
+		p.mu.Unlock()
+		select {
+		case <-closed:
+		default:
+			close(p.dataChannelReady)
+		}
+	})
+
+	// Register ICE connection state handler.
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		p.iceStateMu.Lock()
 		defer p.iceStateMu.Unlock()
@@ -107,7 +154,7 @@ func New(cfg Config) (*PeerConn, error) {
 		}
 	})
 
-	// Register ICE candidate handler
+	// Register ICE candidate handler.
 	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		if candidate == nil {
 			return
@@ -134,7 +181,7 @@ func (p *PeerConn) CreateOffer(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("set local description: %w", err)
 	}
 
-	// Wait for ICE gathering to complete
+	// Wait for ICE gathering to complete.
 	gatherComplete := make(chan struct{})
 	p.pc.OnICEGatheringStateChange(func(state webrtc.ICEGatheringState) {
 		if state == webrtc.ICEGatheringStateComplete {
@@ -178,7 +225,7 @@ func (p *PeerConn) SetRemoteDescription(sdpType string, sdp string) error {
 	p.candidates = nil
 	p.mu.Unlock()
 
-	// Process queued candidates
+	// Process queued candidates.
 	for _, candidate := range candidates {
 		if err := p.addICECandidateInternal(candidate); err != nil {
 			return fmt.Errorf("add queued candidate: %w", err)
@@ -210,7 +257,7 @@ func (p *PeerConn) CreateAnswer(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("set local description: %w", err)
 	}
 
-	// Wait for ICE gathering to complete
+	// Wait for ICE gathering to complete.
 	gatherComplete := make(chan struct{})
 	p.pc.OnICEGatheringStateChange(func(state webrtc.ICEGatheringState) {
 		if state == webrtc.ICEGatheringStateComplete {
@@ -258,15 +305,36 @@ func (p *PeerConn) OnMessage(cb func(data []byte)) {
 }
 
 // Send sends data over the data channel. Returns error if not connected.
+// It waits for the data channel to be open (with a 30s timeout) before sending.
 func (p *PeerConn) Send(data []byte) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	dc := p.dc
+	ready := p.dataChannelReady
+	p.mu.Unlock()
 
-	if p.dc == nil {
+	if dc == nil {
 		return fmt.Errorf("not connected")
 	}
 
-	if err := p.dc.Send(data); err != nil {
+	// Wait for data channel to be open, with a 30s timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return fmt.Errorf("data channel did not open within 30s")
+	}
+
+	p.mu.Lock()
+	dc = p.dc
+	p.mu.Unlock()
+
+	if dc == nil {
+		return fmt.Errorf("not connected")
+	}
+
+	if err := dc.Send(data); err != nil {
 		return fmt.Errorf("send: %w", err)
 	}
 	return nil
@@ -298,13 +366,7 @@ func (p *PeerConn) Close() error {
 
 	if p.dc != nil {
 		p.dc.Close()
-		p.dc = nil
 	}
 
-	if p.pc != nil {
-		p.pc.Close()
-		p.pc = nil
-	}
-
-	return nil
+	return p.pc.Close()
 }

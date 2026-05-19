@@ -157,6 +157,11 @@ func UnmarshalWire(data []byte) (*SecureMessage, error) {
 	if err := json.Unmarshal(data, &wm); err != nil {
 		return nil, fmt.Errorf("unmarshal wire: %w", err)
 	}
+	// Reject non-wire messages: json.Unmarshal silently ignores missing keys,
+	// so Version=0 and Data="" for any plain JSON message.
+	if wm.Version != 1 || wm.Data == "" {
+		return nil, fmt.Errorf("not a wire message: version=%d data_len=%d", wm.Version, len(wm.Data))
+	}
 	ciphertext, err := base64.StdEncoding.DecodeString(wm.Data)
 	if err != nil {
 		return nil, fmt.Errorf("decode base64: %w", err)
