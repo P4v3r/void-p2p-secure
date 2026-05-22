@@ -13,13 +13,13 @@ Terminal-based P2P messenger for exchanging messages and files directly, encrypt
 ## Installation
 
 ```bash
-go install github.com/tuo-username/veil/cmd/veil@latest
+go install github.com/P4v3r/veil/cmd/veil@latest
 ```
 
 Or build from source:
 
 ```bash
-git clone https://github.com/tuo-username/veil.git
+git clone https://github.com/P4v3r/veil.git
 cd veil
 go build -o veil ./cmd/veil
 ```
