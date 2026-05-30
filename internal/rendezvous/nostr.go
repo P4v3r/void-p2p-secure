@@ -136,6 +136,15 @@ func (r *Rendezvous) Connect(ctx context.Context) error {
 		return fmt.Errorf("failed to connect to any relay")
 	}
 
+	// NIP-42: Authenticate with relays that require it.
+	// The Auth method sends a kind-22242 event signed with our ephemeral key.
+	// Errors are non-fatal since not all relays require authentication.
+	for _, relay := range r.relays {
+		_ = relay.Auth(ctx, func(evt *nostr.Event) error {
+			return evt.Sign(r.privKey)
+		})
+	}
+
 	// Background listener for ICE candidates.
 	go r.iceListener()
 
