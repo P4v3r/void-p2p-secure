@@ -88,3 +88,62 @@ func TestICEChannelNotNil(t *testing.T) {
 		t.Fatal("ICEChannel() should not return nil")
 	}
 }
+
+func TestPrivateRelayFiltering(t *testing.T) {
+	code := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	r, err := New(code, []string{"wss://relay.damus.io"}, WithPrivateRelay(PrivateRelayConfig{
+		Enabled:    true,
+		AllowedPKs: []string{"abc123", "def456"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Should accept allowed pubkey
+	if !r.isAllowedPubkey("abc123") {
+		t.Fatal("should accept allowed pubkey")
+	}
+
+	// Should reject unknown pubkey
+	if r.isAllowedPubkey("unknown") {
+		t.Fatal("should reject unknown pubkey")
+	}
+
+	// Should accept any pubkey when disabled
+	r.privateRelay.Enabled = false
+	if !r.isAllowedPubkey("unknown") {
+		t.Fatal("should accept any pubkey when disabled")
+	}
+}
+
+func TestPrivateRelayDisabledByDefault(t *testing.T) {
+	code := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	r, err := New(code, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Should accept any pubkey when private relay is disabled (default)
+	if !r.isAllowedPubkey("anypubkey") {
+		t.Fatal("should accept any pubkey when disabled")
+	}
+}
+
+func TestPrivateRelayRejectAllWhenEmpty(t *testing.T) {
+	code := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	r, err := New(code, []string{"wss://relay.damus.io"}, WithPrivateRelay(PrivateRelayConfig{
+		Enabled:    true,
+		AllowedPKs: []string{}, // empty list
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Should reject all pubkeys when allowed list is empty
+	if r.isAllowedPubkey("anypubkey") {
+		t.Fatal("should reject all pubkeys when allowed list is empty")
+	}
+}

@@ -20,6 +20,22 @@ const (
 	KindSignaling = 1059
 )
 
+// PrivateRelayConfig configures private relay filtering.
+type PrivateRelayConfig struct {
+	Enabled    bool
+	AllowedPKs []string // hex-encoded Nostr public keys allowed to communicate
+}
+
+// Option configures a Rendezvous instance.
+type Option func(*Rendezvous)
+
+// WithPrivateRelay enables filtering of events by public key.
+func WithPrivateRelay(config PrivateRelayConfig) Option {
+	return func(r *Rendezvous) {
+		r.privateRelay = config
+	}
+}
+
 // Rendezvous handles Nostr-based signaling for WebRTC.
 // Both peers connect to the same relay(s) and exchange SDP offer/answer + ICE candidates
 // using NIP-44 encrypted events (kind 1059).
@@ -33,6 +49,8 @@ type Rendezvous struct {
 	convKey []byte // nip44 conversation key, set after peer pubkey is known
 
 	relays []*nostr.Relay // connected relays
+
+	privateRelay PrivateRelayConfig // private relay filtering configuration
 
 	mu       sync.Mutex
 	iceChan  chan string
@@ -50,7 +68,7 @@ func (r *Rendezvous) Tag() string {
 // relayURLs may be nil to use the default relay. Each peer must use the same
 // session code to derive the same channel tag. Ephemeral keys are generated
 // per-instance; the channel tag ensures both peers meet on the same relay(s).
-func New(code [16]byte, relayURLs []string) (*Rendezvous, error) {
+func New(code [16]byte, relayURLs []string, opts ...Option) (*Rendezvous, error) {
 	tag := deriveTag(code)
 
 	privKey := nostr.GeneratePrivateKey()
@@ -65,7 +83,7 @@ func New(code [16]byte, relayURLs []string) (*Rendezvous, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	return &Rendezvous{
+	r := &Rendezvous{
 		tag:       tag,
 		relayURLs: relayURLs,
 		privKey:   privKey,
@@ -73,7 +91,26 @@ func New(code [16]byte, relayURLs []string) (*Rendezvous, error) {
 		iceChan:   make(chan string, 64),
 		ctx:       ctx,
 		cancel:    cancel,
-	}, nil
+	}
+
+	for _, opt := range opts {
+		opt(r)
+	}
+
+	return r, nil
+}
+
+// isAllowedPubkey returns true if the pubkey is allowed (or if private relay is disabled).
+func (r *Rendezvous) isAllowedPubkey(pk string) bool {
+	if !r.privateRelay.Enabled {
+		return true // no filtering
+	}
+	for _, allowed := range r.privateRelay.AllowedPKs {
+		if pk == allowed {
+			return true
+		}
+	}
+	return false
 }
 
 // Connect connects to all configured relays. Returns error if none connect.
@@ -147,6 +184,9 @@ func (r *Rendezvous) WaitForOffer(ctx context.Context) (string, error) {
 			if ev.PubKey == r.pubKey {
 				continue
 			}
+			if !r.isAllowedPubkey(ev.PubKey) {
+				continue
+			}
 			if stepTag(ev.Tags) != "offer" {
 				continue
 			}
@@ -161,7 +201,6 @@ func (r *Rendezvous) WaitForOffer(ctx context.Context) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("failed to derive conversation key: %w", err)
 			}
-
 
 			// Store conversation key for subsequent answer/ICE messages.
 			r.mu.Lock()
@@ -229,6 +268,9 @@ func (r *Rendezvous) WaitForAnswer(ctx context.Context) (string, error) {
 				return "", fmt.Errorf("subscription closed unexpectedly")
 			}
 			if ev.PubKey == r.pubKey {
+				continue
+			}
+			if !r.isAllowedPubkey(ev.PubKey) {
 				continue
 			}
 			if stepTag(ev.Tags) != "answer" {
@@ -395,6 +437,9 @@ func (r *Rendezvous) iceListener() {
 					break
 				}
 				if ev.PubKey == r.pubKey {
+					continue
+				}
+				if !r.isAllowedPubkey(ev.PubKey) {
 					continue
 				}
 				if stepTag(ev.Tags) != "ice" {

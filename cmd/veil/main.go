@@ -28,6 +28,7 @@ func main() {
 	outDir := flag.String("out", ".", "Output directory for received files")
 	stunServers := flag.String("stun", "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302", "STUN servers (comma-separated)")
 	secret := flag.String("secret", "", "Pre-shared secret for relay MitM protection (optional)")
+	allowedPubkeys := flag.String("allowed-pubkeys", "", "Comma-separated hex-encoded Nostr public keys allowed for signaling (optional, enables private relay)")
 
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "veil — P2P ephemeral messenger\n\n")
@@ -72,13 +73,13 @@ func main() {
 
 	switch args[0] {
 	case "send":
-		runSend(ctx, cancel, relayURLs, stunURLs, *ttlSec, *outDir, *secret)
+		runSend(ctx, cancel, relayURLs, stunURLs, *ttlSec, *outDir, *secret, *allowedPubkeys)
 	case "recv":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "Usage: veil recv <code>")
 			os.Exit(1)
 		}
-		runRecv(ctx, cancel, args[1], relayURLs, stunURLs, *ttlSec, *outDir, *secret)
+		runRecv(ctx, cancel, args[1], relayURLs, stunURLs, *ttlSec, *outDir, *secret, *allowedPubkeys)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", args[0])
 		flag.Usage()
@@ -86,7 +87,7 @@ func main() {
 	}
 }
 
-func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs []string, ttlSec int, outDir string, secret string) {
+func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs []string, ttlSec int, outDir string, secret string, allowedPubkeys string) {
 	// 1. Generate session
 	sess, err := session.New()
 	if err != nil {
@@ -105,7 +106,7 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 	// If a secret is provided, HMAC it in so an attacker with only the
 	// display code cannot derive the correct relay tag.
 	rendezvousCode := session.DeriveCodeWithSecret(sess.DisplayCode(), secret)
-	rend, err := rendezvous.New(rendezvousCode, relayURLs)
+	rend, err := rendezvous.New(rendezvousCode, relayURLs, buildPrivateRelayOpts(allowedPubkeys)...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -184,7 +185,7 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 	runChat(ctx, cancel, pc, identity, sess, ttlSec, outDir)
 }
 
-func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayURLs, stunURLs []string, ttlSec int, outDir string, secret string) {
+func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayURLs, stunURLs []string, ttlSec int, outDir string, secret string, allowedPubkeys string) {
 	cleanCode := strings.ReplaceAll(code, "-", "")
 	if len(cleanCode) == 0 {
 		fmt.Fprintln(os.Stderr, "Error: empty session code")
@@ -202,7 +203,7 @@ func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayU
 	// to produce the same rendezvous tag.
 	rendezvousCode := session.DeriveCodeWithSecret(code, secret)
 
-	rend, err := rendezvous.New(rendezvousCode, relayURLs)
+	rend, err := rendezvous.New(rendezvousCode, relayURLs, buildPrivateRelayOpts(allowedPubkeys)...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -287,6 +288,19 @@ func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayU
 	}
 
 	runChat(ctx, cancel, pc, identity, sess, ttlSec, outDir)
+}
+
+// buildPrivateRelayOpts builds rendezvous options for private relay filtering.
+func buildPrivateRelayOpts(allowedPubkeys string) []rendezvous.Option {
+	if allowedPubkeys == "" {
+		return nil
+	}
+	return []rendezvous.Option{
+		rendezvous.WithPrivateRelay(rendezvous.PrivateRelayConfig{
+			Enabled:    true,
+			AllowedPKs: strings.Split(allowedPubkeys, ","),
+		}),
+	}
 }
 
 func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerConn, identity *age.X25519Identity, sess *session.Session, ttlSec int, outDir string) {
