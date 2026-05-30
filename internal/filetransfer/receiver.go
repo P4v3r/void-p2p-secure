@@ -33,8 +33,9 @@ type Receiver struct {
 // NewReceiver creates a file receiver.
 func NewReceiver(outDir string, maxSize int64, identity *age.X25519Identity) *Receiver {
 	return &Receiver{
-		outDir:  outDir,
-		maxSize: maxSize,
+		outDir:   outDir,
+		maxSize:  maxSize,
+		identity: identity,
 	}
 }
 
