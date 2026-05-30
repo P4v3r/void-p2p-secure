@@ -27,6 +27,7 @@ func main() {
 	ttlSec := flag.Int("ttl", 60, "Burn-after-read TTL in seconds")
 	outDir := flag.String("out", ".", "Output directory for received files")
 	stunServers := flag.String("stun", "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302", "STUN servers (comma-separated)")
+	secret := flag.String("secret", "", "Pre-shared secret for relay MitM protection (optional)")
 
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "veil — P2P ephemeral messenger\n\n")
@@ -71,13 +72,13 @@ func main() {
 
 	switch args[0] {
 	case "send":
-		runSend(ctx, cancel, relayURLs, stunURLs, *ttlSec, *outDir)
+		runSend(ctx, cancel, relayURLs, stunURLs, *ttlSec, *outDir, *secret)
 	case "recv":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "Usage: veil recv <code>")
 			os.Exit(1)
 		}
-		runRecv(ctx, cancel, args[1], relayURLs, stunURLs, *ttlSec, *outDir)
+		runRecv(ctx, cancel, args[1], relayURLs, stunURLs, *ttlSec, *outDir, *secret)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", args[0])
 		flag.Usage()
@@ -85,17 +86,7 @@ func main() {
 	}
 }
 
-// displayCodeToSessionCode converts a display code to a [16]byte suitable for
-// rendezvous tag derivation. Both sender and receiver use this to produce
-// the same tag from the same display code string.
-func displayCodeToSessionCode(displayCode string) [16]byte {
-	clean := strings.ReplaceAll(displayCode, "-", "")
-	var code [16]byte
-	copy(code[:], []byte(clean))
-	return code
-}
-
-func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs []string, ttlSec int, outDir string) {
+func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs []string, ttlSec int, outDir string, secret string) {
 	// 1. Generate session
 	sess, err := session.New()
 	if err != nil {
@@ -104,12 +95,17 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 	}
 
 	fmt.Printf("📦 Session code: %s\n", sess.DisplayCode())
+	if secret != "" {
+		fmt.Println("🔐 Using pre-shared secret for MitM protection")
+	}
 	fmt.Println("🌍 Connecting to Nostr relays...")
 
 	// 2. Connect to Nostr relay for signaling
-	// Use the display code as the session code so the receiver can reproduce the same tag.
-	code := displayCodeToSessionCode(sess.DisplayCode())
-	rend, err := rendezvous.New(code, relayURLs)
+	// Derive the rendezvous code from the display code + secret.
+	// If a secret is provided, HMAC it in so an attacker with only the
+	// display code cannot derive the correct relay tag.
+	rendezvousCode := session.DeriveCodeWithSecret(sess.DisplayCode(), secret)
+	rend, err := rendezvous.New(rendezvousCode, relayURLs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -188,7 +184,7 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 	runChat(ctx, cancel, pc, identity, sess, ttlSec, outDir)
 }
 
-func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayURLs, stunURLs []string, ttlSec int, outDir string) {
+func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayURLs, stunURLs []string, ttlSec int, outDir string, secret string) {
 	cleanCode := strings.ReplaceAll(code, "-", "")
 	if len(cleanCode) == 0 {
 		fmt.Fprintln(os.Stderr, "Error: empty session code")
@@ -196,14 +192,17 @@ func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayU
 	}
 
 	fmt.Printf("🔗 Connecting to session %s...\n", code)
+	if secret != "" {
+		fmt.Println("🔐 Using pre-shared secret for MitM protection")
+	}
 	fmt.Println("🌍 Connecting to Nostr relays...")
 
-	// Convert the display code to the same [16]byte that the sender used.
-	// The sender also used the display code (via displayCodeToSessionCode),
-	// so both sides derive the same Nostr tag.
-	sessionCode := displayCodeToSessionCode(code)
+	// Derive the rendezvous code from the display code + secret.
+	// Both sender and receiver must use the same DeriveCodeWithSecret call
+	// to produce the same rendezvous tag.
+	rendezvousCode := session.DeriveCodeWithSecret(code, secret)
 
-	rend, err := rendezvous.New(sessionCode, relayURLs)
+	rend, err := rendezvous.New(rendezvousCode, relayURLs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

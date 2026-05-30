@@ -126,6 +126,55 @@ func TestForceClose(t *testing.T) {
 	}
 }
 
+func TestNewWithSecret(t *testing.T) {
+	sess, err := NewWithSecret("my-password")
+	if err != nil {
+		t.Fatalf("NewWithSecret() returned error: %v", err)
+	}
+	if sess.DisplayCode() == "" {
+		t.Fatal("display code should not be empty")
+	}
+
+	// Verify the code differs from the display-code-derived bytes
+	displayCodeBytes := DeriveCodeWithSecret(sess.DisplayCode(), "")
+	if sess.Code() == displayCodeBytes {
+		t.Error("NewWithSecret should produce a different code than the display code bytes")
+	}
+}
+
+func TestNewWithEmptySecret(t *testing.T) {
+	sess, err := NewWithSecret("")
+	if err != nil {
+		t.Fatalf("NewWithSecret(\"\") returned error: %v", err)
+	}
+	if sess.DisplayCode() == "" {
+		t.Fatal("display code should not be empty")
+	}
+}
+
+func TestDeriveCodeWithSecret(t *testing.T) {
+	// Same display code + same secret = same derived code
+	code1 := DeriveCodeWithSecret("ABCD-EFGH", "secret")
+	code2 := DeriveCodeWithSecret("ABCD-EFGH", "secret")
+	if code1 != code2 {
+		t.Error("same inputs should produce identical derived codes")
+	}
+
+	// Same display code + different secret = different derived code
+	code3 := DeriveCodeWithSecret("ABCD-EFGH", "other-secret")
+	if code1 == code3 {
+		t.Error("different secrets should produce different derived codes")
+	}
+
+	// Same display code + empty secret = passthrough (raw display code bytes)
+	emptyCode := DeriveCodeWithSecret("ABCD-EFGH", "")
+	var expected [16]byte
+	copy(expected[:], []byte("ABCDEFGH"))
+	if emptyCode != expected {
+		t.Errorf("empty secret should pass through raw display code bytes; got %v, want %v", emptyCode, expected)
+	}
+}
+
 func TestDisplayCodeUnique(t *testing.T) {
 	codes := make(map[string]bool)
 	for i := 0; i < 100; i++ {

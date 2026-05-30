@@ -2,7 +2,9 @@
 package session
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base32"
 	"errors"
 	"strings"
@@ -43,6 +45,51 @@ type Session struct {
 
 // New creates a new session with a random 16-byte code (crypto/rand).
 func New() (*Session, error) {
+	sess, err := newSession()
+	if err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+// NewWithSecret creates a new session with a pre-shared secret mixed into the
+// session code via HMAC-SHA256. The derived code prevents relay-based MitM
+// attacks — an attacker who intercepts the display code cannot derive the
+// correct rendezvous tag without the secret.
+func NewWithSecret(secret string) (*Session, error) {
+	sess, err := newSession()
+	if err != nil {
+		return nil, err
+	}
+
+	if secret != "" {
+		sess.code = DeriveCodeWithSecret(sess.display, secret)
+	}
+
+	return sess, nil
+}
+
+// DeriveCodeWithSecret derives a rendezvous code by mixing a pre-shared secret
+// with a display code string via HMAC-SHA256. Both sender and receiver call
+// this with the same (displayCode, secret) pair to produce the same [16]byte
+// for rendezvous tag derivation.
+func DeriveCodeWithSecret(displayCode string, secret string) [16]byte {
+	clean := strings.ReplaceAll(displayCode, "-", "")
+	var code [16]byte
+	copy(code[:], []byte(clean))
+
+	if secret == "" {
+		return code
+	}
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(code[:])
+	copy(code[:], mac.Sum(nil)[:16])
+	return code
+}
+
+// newSession creates a session with a random 16-byte code.
+func newSession() (*Session, error) {
 	var code [16]byte
 	if _, err := rand.Read(code[:]); err != nil {
 		return nil, err
