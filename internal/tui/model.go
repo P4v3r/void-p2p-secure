@@ -202,7 +202,7 @@ func (m *Model) View() string {
 
 // renderStatusBar generates the status bar string.
 func (m *Model) renderStatusBar() string {
-	peerDisplay := "nessuno"
+	peerDisplay := "none"
 	if m.peerPubKey != "" {
 		if len(m.peerPubKey) >= 8 {
 			peerDisplay = m.peerPubKey[:8] + "..."
