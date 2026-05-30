@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Color scheme
+// Color scheme for the TUI. Uses a dark theme with purple accents.
 var (
 	colorPrimary = lipgloss.Color("#7C3AED") // purple
 	colorSuccess = lipgloss.Color("#10B981") // green
@@ -19,7 +19,8 @@ var (
 	colorPeer    = lipgloss.Color("#34D399") // green for "Peer"
 )
 
-// statusBarStyle returns a style for the status bar.
+// statusBarStyle returns the styled container for the status bar.
+// It renders a bottom-bordered bar spanning the full terminal width.
 func statusBarStyle(width int) lipgloss.Style {
 	return lipgloss.NewStyle().
 		Width(width).
@@ -31,7 +32,8 @@ func statusBarStyle(width int) lipgloss.Style {
 		Padding(0, 1)
 }
 
-// messageStyle returns a styled string for a chat message.
+// messageStyle returns a formatted, styled chat message string.
+// The "from" field is color-coded: blue for "You", green for "Peer".
 func messageStyle(from, body string, ts time.Time) string {
 	timestamp := ts.Format("15:04:05")
 
@@ -52,7 +54,8 @@ func messageStyle(from, body string, ts time.Time) string {
 	)
 }
 
-// fileMessageStyle returns a styled string for a file message.
+// fileMessageStyle returns a formatted, styled file transfer message string
+// with a paperclip icon, filename, and human-readable file size.
 func fileMessageStyle(from, fileName string, fileSize int64, ts time.Time) string {
 	timestamp := ts.Format("15:04:05")
 	sizeStr := formatFileSize(fileSize)
@@ -75,7 +78,7 @@ func fileMessageStyle(from, fileName string, fileSize int64, ts time.Time) strin
 	)
 }
 
-// inputStyle wraps the input area with styling.
+// inputStyle wraps the text input area with a dark background and top padding.
 func inputStyle(input string, width int) string {
 	style := lipgloss.NewStyle().
 		Width(width).
@@ -86,7 +89,7 @@ func inputStyle(input string, width int) string {
 	return style.Render(input)
 }
 
-// formatElapsed returns a formatted elapsed time string.
+// formatElapsed returns a human-readable elapsed time string (e.g. "2m 15s").
 func formatElapsed(start time.Time) string {
 	elapsed := time.Since(start)
 	hours := int(elapsed.Hours())
@@ -102,7 +105,7 @@ func formatElapsed(start time.Time) string {
 	return fmt.Sprintf("%ds", seconds)
 }
 
-// formatFileSize returns a human-readable file size string.
+// formatFileSize returns a human-readable file size string (e.g. "1.5 MB").
 func formatFileSize(size int64) string {
 	const unit = 1024
 	if size < unit {

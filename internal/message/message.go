@@ -1,3 +1,31 @@
+// Package message defines the application message types and wire format for veil.
+//
+// Messages are serialized as JSON and encrypted (via age or Double Ratchet)
+// before transmission. The wire format supports versioning for backward compatibility.
+//
+// # Message Types
+//
+//   - [TypeHello]: Legacy age public key exchange (hello handshake).
+//   - [TypeRatchetKey]: Double Ratchet key bundle exchange.
+//   - [TypeText]: Chat messages.
+//   - [TypeFileHeader]/[TypeFileChunk]: File transfer protocol.
+//   - [TypeSystem]: System notifications.
+//
+// # Wire Format
+//
+// On the wire, a message is JSON: {"v":2, "data":"<base64-ciphertext>", ...}
+// The ciphertext is an age-encrypted JSON [Message]. Use [MarshalWire] to encode
+// and [UnmarshalWire] to decode.
+//
+// # Encryption Layers
+//
+// Messages go through two encryption layers:
+//
+//  1. Application layer: [EncryptMessage] encrypts the JSON message with age/X25519.
+//  2. Transport layer: WebRTC DTLS encrypts the wire bytes on the data channel.
+//
+// For Double Ratchet sessions, the application layer uses the ratchet package instead
+// of age, and [MarshalWireRatchet] sets the ratchet flag in the wire message.
 package message
 
 import (
@@ -12,19 +40,22 @@ import (
 	"github.com/tuo-username/veil/internal/crypto"
 )
 
-// Type represents the kind of message.
+// Type represents the kind of message in the veil protocol.
+// Each type has a corresponding JSON structure and handling logic.
 type Type string
 
 const (
-	TypeHello      Type = "hello"
-	TypeText       Type = "text"
-	TypeFileHeader Type = "file_header"
-	TypeFileChunk  Type = "file_chunk"
-	TypeSystem     Type = "system"
-	TypeRatchetKey Type = "ratchet_key"
+	TypeHello      Type = "hello"       // Legacy age public key exchange (hello handshake).
+	TypeText       Type = "text"        // Chat message with body text.
+	TypeFileHeader Type = "file_header"  // File transfer header: name, size, MIME type.
+	TypeFileChunk  Type = "file_chunk"   // File transfer data chunk with index and total.
+	TypeSystem     Type = "system"       // System notification (e.g., peer joined/left).
+	TypeRatchetKey Type = "ratchet_key"  // Double Ratchet key bundle exchange.
 )
 
-// Message is the plaintext structure before encryption.
+// Message is the plaintext application message structure, serialized to JSON
+// before encryption. All fields except Type and Timestamp are optional and
+// used only by specific message types.
 type Message struct {
 	Type      Type   `json:"type"`
 	Timestamp int64  `json:"ts"`
@@ -128,7 +159,9 @@ type SecureMessage struct {
 	UsesRatchet bool
 }
 
-// EncryptMessage encrypts a Message for the given age recipient.
+// EncryptMessage encrypts a [Message] for the given age recipient.
+// The message is first serialized to JSON, then encrypted with age/X25519.
+// The returned [SecureMessage] contains the ciphertext ready for wire marshaling.
 func EncryptMessage(msg Message, recipient string) (*SecureMessage, error) {
 	plaintext, err := msg.Encode()
 	if err != nil {
@@ -141,7 +174,8 @@ func EncryptMessage(msg Message, recipient string) (*SecureMessage, error) {
 	return &SecureMessage{Ciphertext: ciphertext}, nil
 }
 
-// DecryptMessage decrypts a SecureMessage using the given age identity.
+// DecryptMessage decrypts a [SecureMessage] using the given age identity.
+// Returns the decrypted [Message] or an error if decryption fails.
 func DecryptMessage(sm *SecureMessage, id *age.X25519Identity) (Message, error) {
 	plaintext, err := crypto.DecryptFromPeer(sm.Ciphertext, id)
 	if err != nil {
@@ -150,10 +184,16 @@ func DecryptMessage(sm *SecureMessage, id *age.X25519Identity) (Message, error) 
 	return DecodeMessage(plaintext)
 }
 
-// CurrentWireVersion is the current wire format version.
+// CurrentWireVersion is the current wire format version. Version 1 is
+// accepted for backward compatibility; version 2 adds the uses-secret flag.
 const CurrentWireVersion = 2
 
-// WireMessage is the wire format: JSON { "v": 2, "data": "<base64 of ciphertext>", "s": true|false }
+// WireMessage is the on-the-wire JSON envelope for encrypted messages.
+// Fields:
+//   - v: wire format version (1 or 2).
+//   - data: base64-encoded ciphertext (age-encrypted or ratchet-encrypted [Message]).
+//   - s: true if the session uses a pre-shared secret (MitM protection).
+//   - r: true if encrypted with Double Ratchet instead of age.
 type WireMessage struct {
 	Version    int    `json:"v"`
 	Data       string `json:"data"`
@@ -166,7 +206,8 @@ type MarshalWireOption struct {
 	UsesSecret bool
 }
 
-// MarshalWire encodes a SecureMessage to wire format JSON (v2, no secret flag).
+// MarshalWire encodes a [SecureMessage] to wire format JSON (v2, no secret flag).
+// Use [MarshalWireWithOption] if the session uses a pre-shared secret.
 func MarshalWire(sm *SecureMessage) ([]byte, error) {
 	wm := WireMessage{
 		Version: CurrentWireVersion,
@@ -175,7 +216,8 @@ func MarshalWire(sm *SecureMessage) ([]byte, error) {
 	return json.Marshal(wm)
 }
 
-// MarshalWireWithOption marshals a SecureMessage into wire format JSON with options.
+// MarshalWireWithOption marshals a [SecureMessage] into wire format JSON with options.
+// Set opts.UsesSecret to true if the session uses a pre-shared secret for MitM protection.
 func MarshalWireWithOption(sm *SecureMessage, opts MarshalWireOption) ([]byte, error) {
 	wm := WireMessage{
 		Version:    CurrentWireVersion,
@@ -185,7 +227,8 @@ func MarshalWireWithOption(sm *SecureMessage, opts MarshalWireOption) ([]byte, e
 	return json.Marshal(wm)
 }
 
-// MarshalWireRatchet encodes a SecureMessage to wire format JSON with the ratchet flag set.
+// MarshalWireRatchet encodes a [SecureMessage] to wire format JSON with the
+// ratchet flag set ("r":true), indicating Double Ratchet encryption.
 func MarshalWireRatchet(sm *SecureMessage) ([]byte, error) {
 	wm := WireMessage{
 		Version:     CurrentWireVersion,
@@ -195,7 +238,9 @@ func MarshalWireRatchet(sm *SecureMessage) ([]byte, error) {
 	return json.Marshal(wm)
 }
 
-// UnmarshalWire decodes wire format JSON into a SecureMessage.
+// UnmarshalWire decodes wire format JSON into a [SecureMessage].
+// Rejects non-wire messages (missing version or data fields) and
+// versions outside the accepted range (1-2).
 func UnmarshalWire(data []byte) (*SecureMessage, error) {
 	var wm WireMessage
 	if err := json.Unmarshal(data, &wm); err != nil {

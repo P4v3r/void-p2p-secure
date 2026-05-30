@@ -1,3 +1,38 @@
+// Package tui provides the terminal user interface for veil chat sessions.
+//
+// Built on Bubbletea (bubbletea) and Lip Gloss (lipgloss), the TUI renders
+// a split-pane interface with a message viewport, text input area, and status bar.
+//
+// # Architecture
+//
+// The TUI is purely presentational — all crypto, transport, and I/O runs in
+// goroutines outside the Bubbletea update loop. The [Model] receives messages
+// via buffered channels and fires callbacks for user actions:
+//
+//   - [Model.OnSendMessage]: called when the user sends a text message.
+//   - [Model.OnCommand]: called for slash commands (/send, /help, /quit, /clear).
+//   - [Model.OnQuit]: called on Ctrl+C or /quit.
+//
+// # Usage
+//
+//	m := tui.NewModel(sessionCode, isSender)
+//	m.OnSendMessage = func(text string) { /* send via transport */ }
+//	m.OnCommand = func(cmd, arg string) { /* handle command */ }
+//	m.OnQuit = func() { /* cleanup */ }
+//
+//	p := m.NewProgram()
+//	p.Run()
+//
+// # Message Delivery
+//
+// External goroutines deliver messages to the TUI via:
+//
+//   - [Model.AddMessage]: adds a [DisplayMessage] to the viewport.
+//   - [Model.SetStatus]: updates the status bar text.
+//   - [Model.SetConnected]: updates the connection indicator.
+//   - [Model.SetPeerPubKey]: updates the peer identifier display.
+//
+// All delivery methods are non-blocking; messages are dropped if channels are full.
 package tui
 
 import (

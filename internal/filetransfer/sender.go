@@ -1,3 +1,22 @@
+// Package filetransfer handles chunked file transfer over encrypted channels.
+//
+// Files are split into 16 KB chunks ([ChunkSize]), encrypted individually with
+// age, and sent as wire messages. The receiver reassembles chunks out of order
+// and writes the complete file to disk.
+//
+// # Protocol
+//
+//  1. Sender sends a [TypeFileHeader] message with filename, size, and MIME type.
+//  2. Sender sends [TypeFileChunk] messages with chunk index and total count.
+//  3. Receiver assembles chunks by index and writes the file when all arrive.
+//
+// # Usage
+//
+//	sender := filetransfer.NewSender(sendFn, recipientPubKey)
+//	sender.Send(ctx, "/path/to/file.pdf")
+//
+//	receiver := filetransfer.NewReceiver(outDir, maxSize, identity)
+//	receiver.OnComplete(func(name string, size int64) { /* done */ })
 package filetransfer
 
 import (
@@ -10,12 +29,18 @@ import (
 	"github.com/tuo-username/veil/internal/message"
 )
 
-const ChunkSize = 16 * 1024 // 16 KB
+// ChunkSize is the size of each file transfer chunk in bytes (16 KB).
+// Chunks are base64-encoded in the wire message, so the actual wire size
+// is approximately 21.3 KB per chunk.
+const ChunkSize = 16 * 1024
 
 // SendFunc is called to send raw bytes over the data channel.
+// It should block until the data is accepted by the transport.
 type SendFunc func(data []byte) error
 
 // Sender handles sending files over the encrypted channel.
+// Files are split into [ChunkSize] chunks, each individually encrypted
+// with age and sent as wire messages.
 type Sender struct {
 	sendFn    SendFunc
 	recipient string // age recipient string for encryption
@@ -29,8 +54,11 @@ func NewSender(sendFn SendFunc, recipient string) *Sender {
 	}
 }
 
-// Send reads a file and sends it in encrypted chunks.
-// Returns the number of bytes sent.
+// Send reads a file at filePath and sends it in encrypted chunks.
+// It first sends a [TypeFileHeader] message, then sends [TypeFileChunk]
+// messages for each 16 KB chunk. Returns the total number of bytes sent.
+//
+// The context can be used to cancel the transfer mid-stream.
 func (s *Sender) Send(ctx context.Context, filePath string) (int64, error) {
 	file, err := os.Open(filePath)
 	if err != nil {

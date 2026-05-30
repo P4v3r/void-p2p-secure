@@ -1,3 +1,36 @@
+// Package rendezvous implements Nostr-based signaling for WebRTC peer discovery.
+//
+// Peers connect to the same Nostr relay(s) and exchange encrypted SDP offers/answers
+// and ICE candidates using NIP-44 encrypted events (kind 1059).
+//
+// # Channel Derivation
+//
+// The session code (16 random bytes) is hashed with SHA-256 and the first 12 hex
+// characters become the relay channel tag. Both peers derive the same tag from
+// the same session code, ensuring they meet on the relay without coordination.
+//
+// # Security Features
+//
+//   - NIP-44 encryption for all signaling messages (SDP and ICE candidates).
+//   - Ephemeral Nostr keypair per session — no long-term identity.
+//   - Pre-shared secret (via [session.DeriveCodeWithSecret]) for MitM protection.
+//   - Private relay support with pubkey filtering ([WithPrivateRelay]).
+//   - NIP-42 relay authentication for relays that require it.
+//   - Tor SOCKS5 proxy support ([WithTorProxy]).
+//
+// # Usage
+//
+//	r, _ := rendezvous.New(code, nil)
+//	r.Connect(ctx)
+//	defer r.Close()
+//
+//	// Sender
+//	r.PublishOffer(ctx, sdp)
+//	answer, _ := r.WaitForAnswer(ctx)
+//
+//	// Receiver
+//	offer, _ := r.WaitForOffer(ctx)
+//	r.PublishAnswer(ctx, sdp)
 package rendezvous
 
 import (
@@ -22,7 +55,9 @@ const (
 	KindSignaling = 1059
 )
 
-// PrivateRelayConfig configures private relay filtering.
+// PrivateRelayConfig configures private relay filtering to restrict which
+// Nostr public keys can participate in signaling. When Enabled is true,
+// only events from public keys in AllowedPKs are processed.
 type PrivateRelayConfig struct {
 	Enabled    bool
 	AllowedPKs []string // hex-encoded Nostr public keys allowed to communicate
@@ -45,9 +80,16 @@ func WithTorProxy(proxyAddr string) Option {
 	}
 }
 
-// Rendezvous handles Nostr-based signaling for WebRTC.
-// Both peers connect to the same relay(s) and exchange SDP offer/answer + ICE candidates
-// using NIP-44 encrypted events (kind 1059).
+// Rendezvous handles Nostr-based signaling for WebRTC peer discovery.
+// Both peers connect to the same relay(s) and exchange encrypted SDP offer/answer
+// and ICE candidates using NIP-44 encrypted events (kind 1059).
+//
+// The session code determines the relay channel; peers using the same code
+// will find each other. Each instance generates an ephemeral Nostr keypair
+// that is used only for the duration of the session.
+//
+// Create with [New], call [Rendezvous.Connect] to join the relay, then use
+// the Publish/Wait methods to exchange signaling data.
 type Rendezvous struct {
 	tag       string // hex tag derived from session code (first 12 hex chars of sha256)
 	relayURLs []string
@@ -69,7 +111,9 @@ type Rendezvous struct {
 	closeOnce sync.Once
 }
 
-// Tag returns the session channel tag (first 12 hex chars of sha256(code)).
+// Tag returns the session channel tag used for Nostr event filtering.
+// The tag is the first 12 hex characters of SHA-256(session_code),
+// ensuring both peers derive the same tag from the same session code.
 func (r *Rendezvous) Tag() string {
 	return r.tag
 }

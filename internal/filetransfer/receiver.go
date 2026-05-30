@@ -11,7 +11,9 @@ import (
 	"github.com/tuo-username/veil/internal/message"
 )
 
-// Receiver handles receiving files and reassembling them.
+// Receiver handles receiving files and reassembling them from chunks.
+// It tracks active transfer state and writes the complete file to disk
+// when all chunks have arrived. Chunks may arrive out of order.
 type Receiver struct {
 	mu       sync.Mutex
 	outDir   string
@@ -30,7 +32,9 @@ type Receiver struct {
 	identity   *age.X25519Identity
 }
 
-// NewReceiver creates a file receiver.
+// NewReceiver creates a file receiver that writes to outDir.
+// Files exceeding maxSize bytes are rejected. The identity is used for
+// age decryption of incoming file messages.
 func NewReceiver(outDir string, maxSize int64, identity *age.X25519Identity) *Receiver {
 	return &Receiver{
 		outDir:   outDir,
@@ -39,8 +43,10 @@ func NewReceiver(outDir string, maxSize int64, identity *age.X25519Identity) *Re
 	}
 }
 
-// HandleMessage processes an incoming message. If it's a file header or chunk,
-// it processes it accordingly. Returns true if the message was handled.
+// HandleMessage processes an incoming message. If it's a [TypeFileHeader]
+// or [TypeFileChunk], it processes it accordingly and returns true.
+// Returns false for non-file messages. Returns an error if the message
+// is a file type but processing fails (e.g. size limit exceeded).
 func (r *Receiver) HandleMessage(msg message.Message) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -1,3 +1,30 @@
+// Package transport provides P2P communication transports for veil.
+//
+// Two transports are supported:
+//
+//   - WebRTC (default): Uses Pion WebRTC with STUN/TURN for NAT traversal.
+//     See [PeerConn] and [Config].
+//   - Tor: Creates ephemeral hidden services for .onion P2P communication.
+//     See [TorTransport] and [TorConfig].
+//
+// Both transports support SOCKS5 proxy for routing through Tor.
+//
+// # WebRTC Flow
+//
+//	pc, _ := transport.New(transport.Config{})
+//	pc.OnMessage(func(data []byte) { /* handle */ })
+//	pc.OnICECandidate(func(c string) { /* send to peer */ })
+//
+//	// Sender side:
+//	offer, _ := pc.CreateOffer(ctx)
+//	pc.SetRemoteDescription("answer", answerSDP)
+//
+//	// Receiver side:
+//	pc.SetRemoteDescription("offer", offerSDP)
+//	answer, _ := pc.CreateAnswer(ctx)
+//
+//	pc.WaitConnected(ctx)
+//	pc.Send([]byte("hello"))
 package transport
 
 import (
@@ -11,6 +38,11 @@ import (
 )
 
 // PeerConn wraps a pion WebRTC peer connection with a single data channel.
+// It provides a simplified API for SDP offer/answer exchange, ICE candidate
+// management, and message passing over an ordered, reliable data channel.
+//
+// The data channel is named "veil" and is created by the sender side.
+// The receiver side automatically handles incoming data channels.
 type PeerConn struct {
 	pc        *webrtc.PeerConnection
 	dc        *webrtc.DataChannel
@@ -30,10 +62,12 @@ type PeerConn struct {
 	dataChannelReady chan struct{}
 }
 
-// Config holds WebRTC configuration.
+// Config holds WebRTC configuration for the peer connection.
 type Config struct {
-	STUNServers []string // e.g. ["stun:stun.l.google.com:19302"]
-	TorProxy   string   // SOCKS5 proxy address for Tor, e.g. "127.0.0.1:9050"
+	STUNServers []string // STUN server URLs (e.g. ["stun:stun.l.google.com:19302"]).
+	             // Defaults to Google STUN servers if empty.
+	TorProxy   string   // SOCKS5 proxy address for Tor (e.g. "127.0.0.1:9050").
+	             // When set, all ICE traffic is routed through the proxy.
 }
 
 // defaultSTUNServers is used when no STUN servers are configured.
@@ -42,7 +76,13 @@ var defaultSTUNServers = []string{
 	"stun:stun1.l.google.com:19302",
 }
 
-// New creates a new PeerConn with the given config.
+// New creates a new PeerConn with the given config. It initializes the WebRTC
+// peer connection, creates the "veil" data channel (sender side), and registers
+// handlers for incoming data channels (receiver side), ICE candidates, and
+// connection state changes.
+//
+// Call [PeerConn.OnMessage] and [PeerConn.OnICECandidate] to register callbacks
+// before initiating or receiving SDP offers.
 func New(cfg Config) (*PeerConn, error) {
 	servers := cfg.STUNServers
 	if len(servers) == 0 {

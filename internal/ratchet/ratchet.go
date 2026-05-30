@@ -1,14 +1,45 @@
 // Package ratchet implements the Double Ratchet protocol for forward-secret
-// messaging. It wraps libsignal-protocol-go with in-memory stores suitable
-// for ephemeral P2P sessions that leave no persistent trace.
+// messaging between veil peers.
 //
-// Each peer creates a Session, exports a KeyBundle, and exchanges bundles
-// out-of-band (e.g. via Nostr relay signaling). The initiator calls
-// ProcessKeyBundle to establish the ratchet, then Encrypt produces a
-// PreKeySignalMessage for the first message. The responder calls Decrypt
-// which internally processes the PreKeySignalMessage and establishes the
-// session. After the first message exchange, all subsequent messages use
-// the Double Ratchet with forward secrecy.
+// It wraps libsignal-protocol-go with in-memory stores suitable for
+// ephemeral P2P sessions that leave no persistent trace. The Double Ratchet
+// combines a symmetric-key ratchet (for per-message forward secrecy) with
+// a Diffie-Hellman ratchet (for break-in recovery), ensuring that
+// compromising current keys cannot decrypt past messages.
+//
+// # Key Exchange Flow
+//
+// Each peer creates a [Session], exports a [KeyBundle], and exchanges bundles
+// out-of-band (e.g. via Nostr relay signaling):
+//
+//	alice, _ := ratchet.NewSession("alice")
+//	bob, _ := ratchet.NewSession("bob")
+//
+//	// Exchange key bundles out-of-band
+//	aliceBundle, _ := alice.CreateKeyBundle()
+//	bob.ProcessKeyBundle(aliceBundle)
+//	bobBundle, _ := bob.CreateKeyBundle()
+//	alice.ProcessKeyBundle(bobBundle)
+//
+//	// First message uses PreKeySignalMessage (X3DH)
+//	ciphertext, _ := alice.Encrypt([]byte("hello"))
+//	plaintext, _ := bob.Decrypt(ciphertext)
+//
+//	// Subsequent messages use Double Ratchet with forward secrecy
+//	ciphertext, _ = bob.Encrypt([]byte("world"))
+//	plaintext, _ = alice.Decrypt(ciphertext)
+//
+// # Security Properties
+//
+//   - Forward secrecy: past messages remain encrypted even if long-term keys leak.
+//   - Break-in recovery: future messages regain secrecy after a key compromise.
+//   - No persistent state: all keys are held in memory and never written to disk.
+//   - Trust on first use: identity keys are pinned after first exchange.
+//
+// # Limitations
+//
+// The in-memory stores mean sessions cannot survive process restarts.
+// This is intentional — veil is designed for ephemeral, disposable communication.
 package ratchet
 
 import (
@@ -51,9 +82,16 @@ type Session struct {
 	ready bool
 }
 
-// KeyBundle is the JSON-serializable public key material for X3DH key
-// exchange. It contains everything a peer needs to establish a session
-// with the bundle owner.
+// KeyBundle is the JSON-serializable public key material for X3DH key exchange.
+// It contains everything a peer needs to establish a Double Ratchet session
+// with the bundle owner. The bundle is transmitted out-of-band (e.g. via
+// Nostr relay signaling) and consumed by [Session.ProcessKeyBundle].
+//
+// Fields correspond to the Signal Protocol X3DH specification:
+//   - RegistrationID and DeviceID identify the peer.
+//   - PreKeyPublic is the one-time pre-key (Ephemeral, single use).
+//   - SignedPreKeyPublic and SignedPreKeySignature provide the medium-term signed key.
+//   - IdentityKey is the long-term identity public key.
 type KeyBundle struct {
 	RegistrationID      uint32 `json:"rid"`
 	DeviceID            uint32 `json:"did"`
@@ -80,6 +118,12 @@ func peerName(bundle *KeyBundle) string {
 // keys, pre-keys, and a signed pre-key. The name parameter is used as the
 // local address identifier; pass a short label like "alice" or leave empty
 // for a default.
+//
+// The session is not ready for encryption until key bundles are exchanged:
+//  1. Call [Session.CreateKeyBundle] to get the public key material.
+//  2. Send the bundle to the peer out-of-band.
+//  3. Call [Session.ProcessKeyBundle] with the peer's bundle.
+//  4. Now [Session.Encrypt] and [Session.Decrypt] can be used.
 func NewSession(name string) (*Session, error) {
 	if name == "" {
 		name = "local"
@@ -138,7 +182,9 @@ func NewSession(name string) (*Session, error) {
 
 // CreateKeyBundle exports the public key material needed by a peer to
 // establish a session with this participant. The returned bytes are
-// JSON-encoded and should be transmitted out-of-band.
+// JSON-encoded [KeyBundle] and should be transmitted out-of-band.
+//
+// This method can only be called once — the pre-key is consumed after use.
 func (s *Session) CreateKeyBundle() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -167,8 +213,9 @@ func (s *Session) CreateKeyBundle() ([]byte, error) {
 }
 
 // ProcessKeyBundle processes a peer's key bundle and prepares the session
-// for encrypting messages to that peer. After this call, Encrypt can be
-// used to send messages. The first message will be a PreKeySignalMessage.
+// for encrypting messages to that peer. After this call, [Session.Encrypt] can
+// be used to send messages. The first message will be a PreKeySignalMessage
+// (X3DH key agreement), after which the Double Ratchet takes over.
 func (s *Session) ProcessKeyBundle(bundleBytes []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,8 +282,8 @@ func (s *Session) ProcessKeyBundle(bundleBytes []byte) error {
 }
 
 // Encrypt encrypts plaintext using the Double Ratchet. The first call
-// after ProcessKeyBundle produces a PreKeySignalMessage; subsequent calls
-// produce regular SignalMessages. The returned bytes are the serialized
+// after [Session.ProcessKeyBundle] produces a PreKeySignalMessage; subsequent
+// calls produce regular SignalMessages. The returned bytes are the serialized
 // ciphertext and can be transmitted over any channel.
 func (s *Session) Encrypt(plaintext []byte) ([]byte, error) {
 	s.mu.Lock()
@@ -254,10 +301,13 @@ func (s *Session) Encrypt(plaintext []byte) ([]byte, error) {
 	return msg.Serialize(), nil
 }
 
-// Decrypt decrypts ciphertext produced by the peer's Encrypt. It
+// Decrypt decrypts ciphertext produced by the peer's [Session.Encrypt]. It
 // automatically handles both PreKeySignalMessage (first message) and
 // regular SignalMessage (subsequent messages). On the first call with a
 // PreKeySignalMessage, the session is established on the responder side.
+//
+// On the responder side, the session builder and cipher are initialized
+// lazily when the first message arrives.
 func (s *Session) Decrypt(ciphertext []byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -335,7 +385,8 @@ func (s *Session) IsReady() bool {
 }
 
 // IdentityKey returns the raw 33-byte serialized identity public key.
-// Useful for display, verification, or as a peer identifier.
+// Useful for display, verification, or as a peer identifier. Returns nil
+// if the session has been wiped with [Session.SecureWipe].
 func (s *Session) IdentityKey() []byte {
 	if s.identityKeyPair == nil {
 		return nil
@@ -343,8 +394,9 @@ func (s *Session) IdentityKey() []byte {
 	return s.identityKeyPair.PublicKey().Serialize()
 }
 
-// SecureWipe zeroes sensitive key material in memory. Call this when the
-// session is no longer needed.
+// SecureWipe zeroes sensitive key material in memory and releases references
+// to allow garbage collection. Call this when the session is no longer needed.
+// After calling SecureWipe, the session cannot be used for encryption or decryption.
 func (s *Session) SecureWipe() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

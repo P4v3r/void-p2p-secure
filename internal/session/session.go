@@ -1,4 +1,27 @@
-// Package session handles session code generation and state for veil.
+// Package session handles session code generation and state management for veil.
+//
+// Session codes are 128-bit random values encoded as human-readable strings
+// (e.g. "7A3F-9K2L"). The state machine tracks the session lifecycle:
+// [StateWaiting] -> [StateConnected] -> [StateActive] -> [StateClosed].
+//
+// # Session Code Security
+//
+// By default, the raw session code is used to derive the Nostr relay channel tag.
+// For MitM protection, a pre-shared secret can be mixed in via HMAC-SHA256:
+//
+//	sess, _ := session.NewWithSecret("my-secret")
+//	fmt.Println(sess.DisplayCode()) // share this out-of-band
+//
+// The receiver must also know the secret to derive the correct rendezvous tag.
+//
+// # State Machine
+//
+// The state transitions are strictly enforced:
+//
+//	Waiting -> Connected -> Active -> Closed
+//
+// Forced close (any state -> Closed) is always allowed. All other invalid
+// transitions return an error.
 package session
 
 import (
@@ -10,14 +33,16 @@ import (
 	"strings"
 )
 
-// State represents the connection state.
+// State represents the connection state of a veil session.
+// The valid lifecycle is: [StateWaiting] -> [StateConnected] -> [StateActive] -> [StateClosed].
+// Forced close from any state is always allowed.
 type State int
 
 const (
-	StateWaiting   State = iota // waiting for peer to connect
-	StateConnected               // WebRTC connected, exchanging age keys
-	StateActive                  // chat active, messages flowing
-	StateClosed                  // session terminated
+	StateWaiting   State = iota // Waiting for peer to connect via Nostr relay.
+	StateConnected               // WebRTC connected, exchanging age/ratchet keys.
+	StateActive                  // Chat active, messages flowing.
+	StateClosed                  // Session terminated (terminal state).
 )
 
 // String returns the string representation of the state.
@@ -36,7 +61,9 @@ func (s State) String() string {
 	}
 }
 
-// Session holds the session code and state.
+// Session holds the session code, display form, and connection state.
+// A session is created with [New] or [NewWithSecret] and progresses through
+// the state machine as the connection lifecycle advances.
 type Session struct {
 	code    [16]byte // 128-bit random session identifier
 	state   State
@@ -73,6 +100,10 @@ func NewWithSecret(secret string) (*Session, error) {
 // with a display code string via HMAC-SHA256. Both sender and receiver call
 // this with the same (displayCode, secret) pair to produce the same [16]byte
 // for rendezvous tag derivation.
+//
+// If secret is empty, the display code is used directly (no HMAC).
+// This function is exported so external code (e.g. the CLI) can derive
+// codes independently of session creation.
 func DeriveCodeWithSecret(displayCode string, secret string) [16]byte {
 	clean := strings.ReplaceAll(displayCode, "-", "")
 	var code [16]byte
@@ -122,8 +153,10 @@ func (s *Session) State() State {
 	return s.state
 }
 
-// SetState updates the session state. Must follow: Waiting→Connected→Active→Closed.
-// Returns error if the transition is invalid.
+// SetState updates the session state. Transitions must follow:
+// [StateWaiting] -> [StateConnected] -> [StateActive] -> [StateClosed].
+// Forced close (any state -> [StateClosed]) is always allowed.
+// Returns an error if the transition is invalid.
 func (s *Session) SetState(newState State) error {
 	// Forced close from any state is always allowed
 	if newState == StateClosed {

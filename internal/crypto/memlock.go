@@ -9,8 +9,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// LockBytes locks the underlying pages of b in RAM, preventing swap.
-// Returns nil on success. On unsupported platforms, returns nil (no-op).
+// LockBytes locks the underlying pages of b in RAM, preventing the operating
+// system from swapping the memory to disk. This protects sensitive data (keys,
+// ciphertext) from being written to swap files.
+//
+// The function handles page alignment internally — b may start or end at
+// arbitrary offsets within a page. Returns nil on success.
+//
+// Note: Requires CAP_IPC_LOCK or appropriate ulimit on Linux. On macOS,
+// mlock succeeds without special privileges for reasonable sizes.
 func LockBytes(b []byte) error {
 	if len(b) == 0 {
 		return nil
@@ -18,7 +25,8 @@ func LockBytes(b []byte) error {
 return mlock(unsafe.Pointer(unsafe.SliceData(b)), len(b))
 }
 
-// UnlockBytes unlocks the underlying pages, allowing swap again.
+// UnlockBytes unlocks the underlying pages, allowing the operating system
+// to swap them again. Typically called after [SecureWipe] has zeroed the memory.
 func UnlockBytes(b []byte) error {
 	if len(b) == 0 {
 		return nil
@@ -26,7 +34,9 @@ func UnlockBytes(b []byte) error {
 return munlock(unsafe.Pointer(unsafe.SliceData(b)), len(b))
 }
 
-// SecureWipe zeros the buffer and unlocks it. Safe to call on nil/empty.
+// SecureWipe zeros the buffer and unlocks it. It first overwrites with random
+// data (to prevent predictable patterns in memory), then zeros the buffer,
+// and finally unlocks the pages. Safe to call on nil or empty slices.
 func SecureWipe(b []byte) {
 	if len(b) == 0 {
 		return
@@ -41,7 +51,9 @@ func SecureWipe(b []byte) {
 	_ = UnlockBytes(b)
 }
 
-// NewLockedBuffer allocates a zeroed, mlocked byte slice of given size.
+// NewLockedBuffer allocates a zeroed, mlocked byte slice of the given size.
+// The returned slice is pinned in RAM and must be freed with [SecureWipe]
+// when no longer needed.
 func NewLockedBuffer(size int) ([]byte, error) {
 	b := make([]byte, size)
 	if err := LockBytes(b); err != nil {

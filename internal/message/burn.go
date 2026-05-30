@@ -5,7 +5,9 @@ import (
 	"time"
 )
 
-// BurnTimer manages burn-after-read for messages.
+// BurnTimer manages burn-after-read for messages with a configurable TTL.
+// When a tracked message's TTL expires, the callback is invoked to remove
+// the message from the UI and any local storage.
 type BurnTimer struct {
 	mu      sync.Mutex
 	ttl     time.Duration
@@ -18,7 +20,8 @@ type burnEntry struct {
 	timer     *time.Timer
 }
 
-// NewBurnTimer creates a burn timer with the given TTL.
+// NewBurnTimer creates a burn timer with the given TTL. Messages tracked
+// with [BurnTimer.Track] will be automatically expired after the TTL.
 func NewBurnTimer(ttl time.Duration) *BurnTimer {
 	return &BurnTimer{
 		ttl:     ttl,
@@ -26,7 +29,9 @@ func NewBurnTimer(ttl time.Duration) *BurnTimer {
 	}
 }
 
-// Track starts the burn timer for a message ID. When TTL expires, callback is called.
+// Track starts the burn timer for a message ID. When the TTL expires,
+// callback is called with the message ID. If the message is already tracked,
+// the previous timer is cancelled and replaced.
 func (b *BurnTimer) Track(msgID string, callback func(string)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
