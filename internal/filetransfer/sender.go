@@ -70,7 +70,7 @@ func (s *Sender) Send(ctx context.Context, filePath string) (int64, error) {
 		default:
 		}
 
-		n, err := file.Read(buf)
+		n, readErr := file.Read(buf)
 		if n > 0 {
 			chunk := message.NewFileChunk(int(totalSent/ChunkSize), int((info.Size()+ChunkSize-1)/ChunkSize), buf[:n])
 			encryptedChunk, err := message.EncryptMessage(chunk, s.recipient)
@@ -90,11 +90,11 @@ func (s *Sender) Send(ctx context.Context, filePath string) (int64, error) {
 			totalSent += int64(n)
 		}
 
-		if err == io.EOF {
+		if readErr == io.EOF {
 			break
 		}
-		if err != nil {
-			return totalSent, fmt.Errorf("failed to read file: %w", err)
+		if readErr != nil {
+			return totalSent, fmt.Errorf("failed to read file: %w", readErr)
 		}
 	}
 
