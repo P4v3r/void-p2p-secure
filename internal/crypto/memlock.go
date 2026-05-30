@@ -71,7 +71,11 @@ func mlock(ptr unsafe.Pointer, n int) error {
 		return nil
 	}
 
-	return unix.Mlock(unsafe.Slice((*byte)(unsafe.Pointer(pageStart)), size))
+	// Use unsafe.Add to maintain a valid pointer chain from the original ptr,
+	// avoiding go vet "possible misuse of unsafe.Pointer" on uintptr arithmetic.
+	offset := int(pageStart - start)
+	alignedPtr := unsafe.Add(ptr, offset)
+	return unix.Mlock(unsafe.Slice((*byte)(alignedPtr), size))
 }
 
 // munlock unlocks pages containing the given memory region with page alignment.
@@ -94,5 +98,9 @@ func munlock(ptr unsafe.Pointer, n int) error {
 		return nil
 	}
 
-	return unix.Munlock(unsafe.Slice((*byte)(unsafe.Pointer(pageStart)), size))
+	// Use unsafe.Add to maintain a valid pointer chain from the original ptr,
+	// avoiding go vet "possible misuse of unsafe.Pointer" on uintptr arithmetic.
+	offset := int(pageStart - start)
+	alignedPtr := unsafe.Add(ptr, offset)
+	return unix.Munlock(unsafe.Slice((*byte)(alignedPtr), size))
 }
