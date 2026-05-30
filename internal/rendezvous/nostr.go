@@ -429,8 +429,6 @@ func (r *Rendezvous) iceListener() {
 				}
 			}
 		}
-
-		sub.Unsub()
 	}
 }
 
