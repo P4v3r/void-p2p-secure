@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/tuo-username/veil/internal/crypto"
 	"github.com/tuo-username/veil/internal/filetransfer"
 	"github.com/tuo-username/veil/internal/message"
+	"github.com/tuo-username/veil/internal/ratchet"
 	"github.com/tuo-username/veil/internal/rendezvous"
 	"github.com/tuo-username/veil/internal/session"
 	"github.com/tuo-username/veil/internal/transport"
@@ -182,7 +184,7 @@ func runSend(ctx context.Context, cancel context.CancelFunc, relayURLs, stunURLs
 
 	// 10. Start the TUI (hello exchange moved inside runChat after OnMessage registration)
 	sess.SetState(session.StateActive)
-	runChat(ctx, cancel, pc, identity, sess, ttlSec, outDir)
+	runChat(ctx, cancel, pc, identity, sess, ttlSec, outDir, true)
 }
 
 func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayURLs, stunURLs []string, ttlSec int, outDir string, secret string, allowedPubkeys string) {
@@ -287,7 +289,7 @@ func runRecv(ctx context.Context, cancel context.CancelFunc, code string, relayU
 		os.Exit(1)
 	}
 
-	runChat(ctx, cancel, pc, identity, sess, ttlSec, outDir)
+	runChat(ctx, cancel, pc, identity, sess, ttlSec, outDir, false)
 }
 
 // buildPrivateRelayOpts builds rendezvous options for private relay filtering.
@@ -303,8 +305,16 @@ func buildPrivateRelayOpts(allowedPubkeys string) []rendezvous.Option {
 	}
 }
 
-func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerConn, identity *age.X25519Identity, sess *session.Session, ttlSec int, outDir string) {
+func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerConn, identity *age.X25519Identity, sess *session.Session, ttlSec int, outDir string, isInitiator bool) {
 	peerPubKey := ""
+
+	// Create ratchet session for forward-secret messaging.
+	ratchetSess, err := ratchet.NewSession(sess.DisplayCode())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating ratchet session: %v\n", err)
+		os.Exit(1)
+	}
+	defer ratchetSess.SecureWipe()
 
 	// Outgoing message channel (avoids blocking bubbletea Update loop).
 	outgoingCh := make(chan []byte, 100)
@@ -329,7 +339,12 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 		})
 	})
 	m.OnSendMessage = func(text string) {
-		if peerPubKey == "" {
+		if !ratchetSess.IsReady() {
+			m.AddMessage(tui.DisplayMessage{
+				From:      "system",
+				Body:      "Waiting for secure channel...",
+				Timestamp: time.Now(),
+			})
 			return
 		}
 		msg := message.NewText(text)
@@ -337,12 +352,12 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 		if err != nil {
 			return
 		}
-		ciphertext, err := crypto.EncryptToPeer(wire, peerPubKey)
+		ciphertext, err := ratchetSess.Encrypt(wire)
 		if err != nil {
 			return
 		}
 		secure := &message.SecureMessage{Ciphertext: ciphertext}
-		wireOut, _ := message.MarshalWire(secure)
+		wireOut, _ := message.MarshalWireRatchet(secure)
 		select {
 		case outgoingCh <- wireOut:
 		default:
@@ -393,8 +408,13 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 			if err2 != nil {
 				return
 			}
-			decrypted, err3 := crypto.DecryptFromPeer(sm.Ciphertext, identity)
-			if err3 != nil {
+			var decrypted []byte
+			if sm.UsesRatchet {
+				decrypted, err = ratchetSess.Decrypt(sm.Ciphertext)
+			} else {
+				decrypted, err = crypto.DecryptFromPeer(sm.Ciphertext, identity)
+			}
+			if err != nil {
 				return
 			}
 			msg, err = message.DecodeMessage(decrypted)
@@ -404,10 +424,34 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 			}
 		}
 
-		if msg.Type == message.TypeHello {
+		switch msg.Type {
+		case message.TypeRatchetKey:
+			bundleData, decodeErr := base64.StdEncoding.DecodeString(msg.Body)
+			if decodeErr != nil {
+				return
+			}
+			if msg.PublicKey != "" {
+				peerPubKey = msg.PublicKey
+				m.SetPeerPubKey(peerPubKey)
+			}
+			if isInitiator {
+				if procErr := ratchetSess.ProcessKeyBundle(bundleData); procErr != nil {
+					m.AddMessage(tui.DisplayMessage{
+						From:      "system",
+						Body:      fmt.Sprintf("Ratchet key exchange error: %v", procErr),
+						Timestamp: time.Now(),
+					})
+					return
+				}
+				m.SetStatus("🔗 Secure channel established")
+			} else {
+				m.SetStatus("🔗 Keys exchanged · Ready to chat")
+			}
+			return
+
+		case message.TypeHello:
 			peerPubKey = msg.PublicKey
 			m.SetPeerPubKey(peerPubKey)
-			m.SetStatus("🔗 Connected · Chat active")
 			return
 		}
 
@@ -417,13 +461,18 @@ func runChat(ctx context.Context, cancel context.CancelFunc, pc *transport.PeerC
 		}
 	})
 
-	// Send our age public key AFTER registering OnMessage.
-	// This ensures we don't miss the peer's hello due to race conditions.
+	// Send our ratchet key bundle AFTER registering OnMessage.
+	// This ensures we don't miss the peer's bundle due to race conditions.
 	m.SetConnected(true)
-	helloOut := message.NewHello(identity.Recipient().String())
-	helloRaw, _ := helloOut.Encode()
-	pc.Send(helloRaw)
-	m.SetStatus("Connected · Waiting for peer...")
+	ratchetBundle, err := ratchetSess.CreateKeyBundle()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating ratchet key bundle: %v\n", err)
+		os.Exit(1)
+	}
+	keyMsg := message.NewRatchetKey(ratchetBundle, identity.Recipient().String())
+	keyRaw, _ := keyMsg.Encode()
+	pc.Send(keyRaw)
+	m.SetStatus("Connected · Exchanging keys...")
 
 	// Goroutine to send outgoing messages over the data channel.
 	// Keeps network I/O out of the bubbletea Update loop.

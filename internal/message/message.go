@@ -21,6 +21,7 @@ const (
 	TypeFileHeader Type = "file_header"
 	TypeFileChunk  Type = "file_chunk"
 	TypeSystem     Type = "system"
+	TypeRatchetKey Type = "ratchet_key"
 )
 
 // Message is the plaintext structure before encryption.
@@ -85,6 +86,18 @@ func NewHello(pubKey string) Message {
 	}
 }
 
+// NewRatchetKey creates a message containing a ratchet key bundle and the
+// sender's age public key (used for file transfer encryption).
+func NewRatchetKey(bundle []byte, agePubKey string) Message {
+	return Message{
+		Type:      TypeRatchetKey,
+		Timestamp: time.Now().UnixMilli(),
+		ID:        generateUUID(),
+		Body:      base64.StdEncoding.EncodeToString(bundle),
+		PublicKey: agePubKey,
+	}
+}
+
 // NewSystem creates a system message.
 func NewSystem(body string) Message {
 	return Message{
@@ -111,7 +124,8 @@ func DecodeMessage(data []byte) (Message, error) {
 
 // SecureMessage holds the encrypted form of a message.
 type SecureMessage struct {
-	Ciphertext []byte
+	Ciphertext  []byte
+	UsesRatchet bool
 }
 
 // EncryptMessage encrypts a Message for the given age recipient.
@@ -143,7 +157,8 @@ const CurrentWireVersion = 2
 type WireMessage struct {
 	Version    int    `json:"v"`
 	Data       string `json:"data"`
-	UsesSecret bool   `json:"s,omitempty"` // true if session uses pre-shared secret
+	UsesSecret  bool   `json:"s,omitempty"` // true if session uses pre-shared secret
+	UsesRatchet bool   `json:"r,omitempty"` // true if encrypted with Double Ratchet
 }
 
 // MarshalWireOption holds optional fields for wire message marshaling.
@@ -170,6 +185,16 @@ func MarshalWireWithOption(sm *SecureMessage, opts MarshalWireOption) ([]byte, e
 	return json.Marshal(wm)
 }
 
+// MarshalWireRatchet encodes a SecureMessage to wire format JSON with the ratchet flag set.
+func MarshalWireRatchet(sm *SecureMessage) ([]byte, error) {
+	wm := WireMessage{
+		Version:     CurrentWireVersion,
+		Data:        base64.StdEncoding.EncodeToString(sm.Ciphertext),
+		UsesRatchet: true,
+	}
+	return json.Marshal(wm)
+}
+
 // UnmarshalWire decodes wire format JSON into a SecureMessage.
 func UnmarshalWire(data []byte) (*SecureMessage, error) {
 	var wm WireMessage
@@ -186,7 +211,7 @@ func UnmarshalWire(data []byte) (*SecureMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode base64: %w", err)
 	}
-	return &SecureMessage{Ciphertext: ciphertext}, nil
+	return &SecureMessage{Ciphertext: ciphertext, UsesRatchet: wm.UsesRatchet}, nil
 }
 
 // generateUUID generates a random UUID v4 as a hex string with hyphens.
