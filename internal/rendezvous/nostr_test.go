@@ -147,3 +147,29 @@ func TestPrivateRelayRejectAllWhenEmpty(t *testing.T) {
 		t.Fatal("should reject all pubkeys when allowed list is empty")
 	}
 }
+
+func TestWithTorProxy(t *testing.T) {
+	code := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	r, err := New(code, nil, WithTorProxy("127.0.0.1:9050"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	if r.torProxy != "127.0.0.1:9050" {
+		t.Fatalf("expected torProxy '127.0.0.1:9050', got '%s'", r.torProxy)
+	}
+}
+
+func TestTorProxyOptionNotSet(t *testing.T) {
+	code := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	r, err := New(code, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	if r.torProxy != "" {
+		t.Fatalf("expected empty torProxy, got '%s'", r.torProxy)
+	}
+}

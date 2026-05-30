@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip44"
+	"golang.org/x/net/proxy"
 )
 
 const (
@@ -36,6 +38,13 @@ func WithPrivateRelay(config PrivateRelayConfig) Option {
 	}
 }
 
+// WithTorProxy sets a SOCKS5 proxy for relay connections.
+func WithTorProxy(proxyAddr string) Option {
+	return func(r *Rendezvous) {
+		r.torProxy = proxyAddr
+	}
+}
+
 // Rendezvous handles Nostr-based signaling for WebRTC.
 // Both peers connect to the same relay(s) and exchange SDP offer/answer + ICE candidates
 // using NIP-44 encrypted events (kind 1059).
@@ -51,6 +60,7 @@ type Rendezvous struct {
 	relays []*nostr.Relay // connected relays
 
 	privateRelay PrivateRelayConfig // private relay filtering configuration
+	torProxy     string            // SOCKS5 proxy address for Tor
 
 	mu       sync.Mutex
 	iceChan  chan string
@@ -115,6 +125,20 @@ func (r *Rendezvous) isAllowedPubkey(pk string) bool {
 
 // Connect connects to all configured relays. Returns error if none connect.
 func (r *Rendezvous) Connect(ctx context.Context) error {
+	// If a Tor SOCKS5 proxy is configured, patch the default HTTP transport
+	// so that the go-nostr websocket connections route through the proxy.
+	if r.torProxy != "" {
+		dialer, err := proxy.SOCKS5("tcp", r.torProxy, nil, proxy.Direct)
+		if err != nil {
+			return fmt.Errorf("tor proxy dialer: %w", err)
+		}
+		if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
+			if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+				transport.DialContext = contextDialer.DialContext
+			}
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 

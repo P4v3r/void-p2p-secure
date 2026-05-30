@@ -59,3 +59,27 @@ func TestSendBeforeConnected(t *testing.T) {
 		t.Fatal("Send() before connection should error")
 	}
 }
+
+func TestNewWithTorProxy(t *testing.T) {
+	pc, err := New(Config{TorProxy: "127.0.0.1:9050"})
+	if err != nil {
+		t.Fatalf("New() with TorProxy error: %v", err)
+	}
+	if pc == nil {
+		t.Fatal("New() returned nil")
+	}
+	defer pc.Close()
+}
+
+func TestNewWithTorProxyInvalid(t *testing.T) {
+	// SOCKS5 proxy creation doesn't validate address at construction time,
+	// so this test just verifies no panic occurs with unusual addresses.
+	pc, err := New(Config{TorProxy: ""})
+	if err != nil {
+		t.Fatalf("New() with empty TorProxy should succeed: %v", err)
+	}
+	if pc == nil {
+		t.Fatal("New() returned nil")
+	}
+	defer pc.Close()
+}

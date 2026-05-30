@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+	"golang.org/x/net/proxy"
 )
 
 // PeerConn wraps a pion WebRTC peer connection with a single data channel.
@@ -32,6 +33,7 @@ type PeerConn struct {
 // Config holds WebRTC configuration.
 type Config struct {
 	STUNServers []string // e.g. ["stun:stun.l.google.com:19302"]
+	TorProxy   string   // SOCKS5 proxy address for Tor, e.g. "127.0.0.1:9050"
 }
 
 // defaultSTUNServers is used when no STUN servers are configured.
@@ -56,7 +58,17 @@ func New(cfg Config) (*PeerConn, error) {
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		return nil, fmt.Errorf("register codecs: %w", err)
 	}
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
+
+	se := webrtc.SettingEngine{}
+	if cfg.TorProxy != "" {
+		dialer, err := proxy.SOCKS5("tcp", cfg.TorProxy, nil, proxy.Direct)
+		if err != nil {
+			return nil, fmt.Errorf("tor proxy dialer: %w", err)
+		}
+		se.SetICEProxyDialer(dialer)
+	}
+
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(se))
 
 	pc, err := api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: iceServers,
