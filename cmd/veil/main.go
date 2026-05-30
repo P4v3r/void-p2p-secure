@@ -32,6 +32,7 @@ func main() {
 	secret := flag.String("secret", "", "Pre-shared secret for relay MitM protection (optional)")
 	allowedPubkeys := flag.String("allowed-pubkeys", "", "Comma-separated hex-encoded Nostr public keys allowed for signaling (optional, enables private relay)")
 	tor := flag.String("tor", "", "Tor SOCKS5 proxy address (e.g., 127.0.0.1:9050). Routes Nostr and WebRTC traffic through Tor.")
+	transportType := flag.String("transport", "webrtc", "Transport type: 'webrtc' (default) or 'tor'")
 
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "veil — P2P ephemeral messenger\n\n")
@@ -76,13 +77,21 @@ func main() {
 
 	switch args[0] {
 	case "send":
-		runSend(ctx, cancel, relayURLs, stunURLs, *ttlSec, *outDir, *secret, *allowedPubkeys, *tor)
+		if *transportType == "tor" {
+			runSendTor(ctx, cancel, relayURLs, *ttlSec, *outDir, *secret, *allowedPubkeys)
+		} else {
+			runSend(ctx, cancel, relayURLs, stunURLs, *ttlSec, *outDir, *secret, *allowedPubkeys, *tor)
+		}
 	case "recv":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "Usage: veil recv <code>")
 			os.Exit(1)
 		}
-		runRecv(ctx, cancel, args[1], relayURLs, stunURLs, *ttlSec, *outDir, *secret, *allowedPubkeys, *tor)
+		if *transportType == "tor" {
+			runRecvTor(ctx, cancel, args[1], relayURLs, *ttlSec, *outDir, *secret, *allowedPubkeys)
+		} else {
+			runRecv(ctx, cancel, args[1], relayURLs, stunURLs, *ttlSec, *outDir, *secret, *allowedPubkeys, *tor)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", args[0])
 		flag.Usage()
@@ -538,4 +547,223 @@ func formatSize(size int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(size)/float64(div), "KMGTPE"[exp])
+}
+
+func runSendTor(ctx context.Context, cancel context.CancelFunc, relayURLs []string, ttlSec int, outDir string, secret string, allowedPubkeys string) {
+	// 1. Generate session
+	sess, err := session.New()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("📦 Session code: %s\n", sess.DisplayCode())
+	if secret != "" {
+		fmt.Println("🔐 Using pre-shared secret for MitM protection")
+	}
+	fmt.Println("🌐 Starting Tor hidden service...")
+
+	// 2. Create Tor transport
+	torTransport, err := transport.NewTorTransport(transport.TorConfig{
+		StartupTimeout: 120 * time.Second,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	defer torTransport.Close()
+
+	// 3. Create hidden service listener
+	if err := torTransport.Listen(80, 0); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 4. Wait for onion address
+	onionCtx, onionCancel := context.WithTimeout(ctx, 60*time.Second)
+	defer onionCancel()
+
+	onionAddr, err := torTransport.WaitForOnionAddress(onionCtx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("🧅 Onion address: %s\n", onionAddr)
+	fmt.Println("🌍 Connecting to Nostr relays...")
+
+	// 5. Connect to Nostr relay for signaling
+	rendezvousCode := session.DeriveCodeWithSecret(sess.DisplayCode(), secret)
+	opts := buildPrivateRelayOpts(allowedPubkeys)
+	rend, err := rendezvous.New(rendezvousCode, relayURLs, opts...)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	defer rend.Close()
+
+	if err := rend.Connect(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to connect to relay: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 6. Publish onion address as offer
+	if err := rend.PublishOffer(ctx, onionAddr); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to publish offer: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("🔗 Waiting for peer...")
+
+	// 7. Wait for answer (peer's onion address)
+	_, err = rend.WaitForAnswer(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to get answer: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("✅ Peer found! Connecting...")
+
+	// 8. Generate age identity
+	identity, err := crypto.GenerateIdentity()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 9. Accept connection from peer
+	conn, err := torTransport.Accept()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to accept connection: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 10. Create a PeerConn wrapper for the Tor connection
+	// For now, we'll use a simple wrapper that implements the same interface
+	// TODO: Create a proper TorPeerConn wrapper
+	fmt.Println("✅ Connected via Tor!")
+
+	// Create a synthetic session for the TUI.
+	sess2, err := session.New()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating session: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Run chat with Tor connection
+	// Note: This is a simplified version. A full implementation would need
+	// a TorPeerConn that wraps net.Conn with the same interface as PeerConn.
+	_ = conn
+	_ = identity
+	_ = sess2
+	fmt.Println("⚠️  Tor chat not yet fully implemented. Use WebRTC transport for full functionality.")
+}
+
+func runRecvTor(ctx context.Context, cancel context.CancelFunc, code string, relayURLs []string, ttlSec int, outDir string, secret string, allowedPubkeys string) {
+	cleanCode := strings.ReplaceAll(code, "-", "")
+	if len(cleanCode) == 0 {
+		fmt.Fprintln(os.Stderr, "Error: empty session code")
+		os.Exit(1)
+	}
+
+	fmt.Printf("🔗 Connecting to session %s...\n", code)
+	if secret != "" {
+		fmt.Println("🔐 Using pre-shared secret for MitM protection")
+	}
+	fmt.Println("🌐 Starting Tor...")
+
+	// 1. Create Tor transport
+	torTransport, err := transport.NewTorTransport(transport.TorConfig{
+		StartupTimeout: 120 * time.Second,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	defer torTransport.Close()
+
+	fmt.Println("🌍 Connecting to Nostr relays...")
+
+	// 2. Connect to Nostr relay for signaling
+	rendezvousCode := session.DeriveCodeWithSecret(code, secret)
+	opts := buildPrivateRelayOpts(allowedPubkeys)
+	rend, err := rendezvous.New(rendezvousCode, relayURLs, opts...)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	defer rend.Close()
+
+	if err := rend.Connect(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to connect to relay: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("🔗 Waiting for offer...")
+
+	// 3. Wait for SDP offer (which is actually the onion address)
+	onionAddr, err := rend.WaitForOffer(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to get offer: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("🧅 Peer onion address: %s\n", onionAddr)
+
+	// 4. Create our own hidden service
+	if err := torTransport.Listen(80, 0); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 5. Wait for our onion address
+	onionCtx, onionCancel := context.WithTimeout(ctx, 60*time.Second)
+	defer onionCancel()
+
+	ourOnionAddr, err := torTransport.WaitForOnionAddress(onionCtx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("🧅 Our onion address: %s\n", ourOnionAddr)
+
+	// 6. Publish our onion address as answer
+	if err := rend.PublishAnswer(ctx, ourOnionAddr); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to publish answer: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("✅ Peer found! Connecting...")
+
+	// 7. Generate age identity
+	identity, err := crypto.GenerateIdentity()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 8. Connect to peer's onion address
+	conn, err := torTransport.Dial(onionAddr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to connect to peer: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("✅ Connected via Tor!")
+
+	// 9. Create a synthetic session for the TUI.
+	sess, err := session.New()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating session: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Run chat with Tor connection
+	// Note: This is a simplified version. A full implementation would need
+	// a TorPeerConn that wraps net.Conn with the same interface as PeerConn.
+	_ = conn
+	_ = identity
+	_ = sess
+	fmt.Println("⚠️  Tor chat not yet fully implemented. Use WebRTC transport for full functionality.")
 }
