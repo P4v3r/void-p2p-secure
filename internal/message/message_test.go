@@ -179,8 +179,8 @@ func TestWireVersion(t *testing.T) {
 	wire, _ := MarshalWire(sm)
 	var raw map[string]interface{}
 	json.Unmarshal(wire, &raw)
-	if v, ok := raw["v"]; !ok || v != float64(1) {
-		t.Fatal("wire version should be 1")
+	if v, ok := raw["v"]; !ok || v != float64(2) {
+		t.Fatal("wire version should be 2")
 	}
 }
 

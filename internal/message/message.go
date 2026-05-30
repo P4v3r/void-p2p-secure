@@ -136,17 +136,36 @@ func DecryptMessage(sm *SecureMessage, id *age.X25519Identity) (Message, error) 
 	return DecodeMessage(plaintext)
 }
 
-// WireMessage is the wire format: JSON { "v": 1, "data": "<base64 of ciphertext>" }
+// CurrentWireVersion is the current wire format version.
+const CurrentWireVersion = 2
+
+// WireMessage is the wire format: JSON { "v": 2, "data": "<base64 of ciphertext>", "s": true|false }
 type WireMessage struct {
-	Version int    `json:"v"`
-	Data    string `json:"data"`
+	Version    int    `json:"v"`
+	Data       string `json:"data"`
+	UsesSecret bool   `json:"s,omitempty"` // true if session uses pre-shared secret
 }
 
-// MarshalWire encodes a SecureMessage to wire format JSON.
+// MarshalWireOption holds optional fields for wire message marshaling.
+type MarshalWireOption struct {
+	UsesSecret bool
+}
+
+// MarshalWire encodes a SecureMessage to wire format JSON (v2, no secret flag).
 func MarshalWire(sm *SecureMessage) ([]byte, error) {
 	wm := WireMessage{
-		Version: 1,
+		Version: CurrentWireVersion,
 		Data:    base64.StdEncoding.EncodeToString(sm.Ciphertext),
+	}
+	return json.Marshal(wm)
+}
+
+// MarshalWireWithOption marshals a SecureMessage into wire format JSON with options.
+func MarshalWireWithOption(sm *SecureMessage, opts MarshalWireOption) ([]byte, error) {
+	wm := WireMessage{
+		Version:    CurrentWireVersion,
+		Data:       base64.StdEncoding.EncodeToString(sm.Ciphertext),
+		UsesSecret: opts.UsesSecret,
 	}
 	return json.Marshal(wm)
 }
@@ -159,7 +178,8 @@ func UnmarshalWire(data []byte) (*SecureMessage, error) {
 	}
 	// Reject non-wire messages: json.Unmarshal silently ignores missing keys,
 	// so Version=0 and Data="" for any plain JSON message.
-	if wm.Version != 1 || wm.Data == "" {
+	// Accept version 1 or 2 for backward compatibility.
+	if wm.Version < 1 || wm.Version > 2 || wm.Data == "" {
 		return nil, fmt.Errorf("not a wire message: version=%d data_len=%d", wm.Version, len(wm.Data))
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(wm.Data)
