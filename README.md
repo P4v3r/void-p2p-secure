@@ -15,14 +15,14 @@ Terminal-based P2P messenger for exchanging messages and files directly, encrypt
 ## Installation
 
 ```bash
-go install github.com/P4v3r/veil/cmd/veil@latest
+go install github.com/P4v3r/void-veil-p2p/cmd/veil@latest
 ```
 
 Or build from source:
 
 ```bash
-git clone https://github.com/P4v3r/veil.git
-cd veil
+git clone https://github.com/P4v3r/void-veil-p2p.git
+cd void-veil-p2p
 go build -o veil ./cmd/veil
 ```
 
@@ -82,6 +82,7 @@ Restrict signaling to specific Nostr pubkeys:
 
 ```bash
 veil send --allowed-pubkeys "abc123,def456"
+```
 
 ### Chat commands
 
